@@ -1,0 +1,3322 @@
+// =====================================================================================================
+// Poday Wala - Prisma schema (PostgreSQL 17, Prisma 7.10, generator "prisma-client")
+//
+// Contract: docs/ARCHITECTURE.md §4 (domain model) and §5 (MediaAsset).
+// Conventions
+//   - ids: UUIDv7 `id String @id @default(uuid(7)) @db.Uuid`; every foreign key is `@db.Uuid`.
+//   - money: Int = whole Pakistani Rupees. Rates/percentages: Int basis points (1000 = 10%).
+//   - timestamps: timestamptz(3) (UTC). Date-only fields use @db.Date.
+//   - onDelete: Cascade only for owned children; Restrict / SetNull for reference data and for
+//     ANYTHING financial (payments, ledger, commissions, invoices, refunds, settlements are never
+//     cascaded away). Users are soft-deleted (status DELETED) and never hard-deleted.
+//
+// Parallel work (ARCHITECTURE.md §9): add fields ONLY inside your domain's section, additively.
+// Never rename or drop another slice's fields. Do not create migration files: run
+// `npm run db:generate`, `npm run db:push:test` and `npm run db:push:dev`.
+// Import the client ONLY through src/lib/db.ts.
+// =====================================================================================================
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+  runtime      = "nodejs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// =====================================================================================================
+// === IDENTITY ===  (owner: AUTH; core models used by the foundation)
+// =====================================================================================================
+
+enum Role {
+  CUSTOMER
+  PROFESSIONAL
+  SUPPLIER
+  ADMIN
+}
+
+enum AdminPermission {
+  SUPER_ADMIN
+  USERS
+  VERIFICATION
+  CATALOG
+  PROJECTS
+  ORDERS
+  FINANCE
+  AI
+  MARKETING
+  SUPPORT
+  SETTINGS
+  /// SINGLE-VENDOR: Poday Wala crew member; sees only the jobs assigned to them (JobAssignment).
+  FIELD_TEAM
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+enum AuthProvider {
+  PHONE
+  EMAIL
+  GOOGLE
+  /// Sign in with Apple (iOS only; required by App Store guideline 4.8 because Google sign-in is offered).
+  APPLE
+}
+
+enum OtpPurpose {
+  LOGIN
+  VERIFY_PHONE
+}
+
+enum OtpStatus {
+  PENDING
+  VERIFIED
+  EXPIRED
+  FAILED
+  BLOCKED
+}
+
+enum SmsDeliveryStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  FAILED
+  UNDELIVERED
+  UNKNOWN
+}
+
+enum EmailTokenPurpose {
+  VERIFY_EMAIL
+  RESET_PASSWORD
+  /// Code sent to a NEW address during POST /me/email/change (proves ownership before the switch).
+  CHANGE_EMAIL
+}
+
+model User {
+  id                    String            @id @default(uuid(7)) @db.Uuid
+  name                  String?
+  /// Always stored lowercased.
+  email                 String?           @unique
+  emailVerifiedAt       DateTime?         @db.Timestamptz(3)
+  /// E.164 Pakistani mobile number, e.g. +923001234567.
+  phone                 String?           @unique
+  phoneVerifiedAt       DateTime?         @db.Timestamptz(3)
+  /// argon2id hash. Never returned by any DTO.
+  passwordHash          String?
+  /// Set when the stored password must no longer be accepted (e.g. Google pre-hijack protection).
+  passwordInvalidatedAt DateTime?         @db.Timestamptz(3)
+  passwordChangedAt     DateTime?         @db.Timestamptz(3)
+  roles                 Role[]            @default([CUSTOMER])
+  activeRole            Role              @default(CUSTOMER)
+  adminPermissions      AdminPermission[] @default([])
+  status                UserStatus        @default(ACTIVE)
+  suspendedReason       String?
+  suspendedAt           DateTime?         @db.Timestamptz(3)
+  avatarMediaId         String?           @db.Uuid
+  cityId                String?           @db.Uuid
+  lastLoginAt           DateTime?         @db.Timestamptz(3)
+  deletedAt             DateTime?         @db.Timestamptz(3)
+  createdAt             DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime          @updatedAt @db.Timestamptz(3)
+
+  avatarMedia MediaAsset? @relation("UserAvatar", fields: [avatarMediaId], references: [id], onDelete: Restrict)
+  city        City?       @relation(fields: [cityId], references: [id], onDelete: SetNull)
+
+  // identity
+  identities              AuthIdentity[]
+  sessions                Session[]
+  otpRequests             OtpRequest[]
+  emailTokens             EmailToken[]
+  idempotencyRecords      IdempotencyRecord[]
+  auditLogs               AuditLog[]
+  mediaAssets             MediaAsset[]             @relation("MediaAssetOwner")
+  // locations
+  addresses               Address[]
+  // professionals & suppliers
+  professionalProfile     ProfessionalProfile?
+  supplierProfile         SupplierProfile?
+  verificationSubmissions VerificationSubmission[] @relation("VerificationSubmitter")
+  verificationReviews     VerificationSubmission[] @relation("VerificationReviewer")
+  inventoryMovements      InventoryMovement[]
+  // projects
+  projects                Project[]
+  projectStatusEvents     ProjectStatusEvent[]
+  customerBookings        Booking[]
+  progressUpdates         ProgressUpdate[]
+  customerConversations   Conversation[]
+  messages                Message[]
+  reviews                 Review[]
+  complaintsRaised        Complaint[]              @relation("ComplaintRaisedBy")
+  complaintsAgainst       Complaint[]              @relation("ComplaintAgainst")
+  complaintsAssigned      Complaint[]              @relation("ComplaintAssignee")
+  complaintMessages       ComplaintMessage[]
+  // commerce
+  cart                    Cart?
+  orderGroups             OrderGroup[]
+  orders                  Order[]
+  orderStatusEvents       OrderStatusEvent[]
+  // payments & finance
+  payments                Payment[]
+  refundsRequested        Refund[]                 @relation("RefundRequestedBy")
+  refundsApproved         Refund[]                 @relation("RefundApprovedBy")
+  ledgerEntries           LedgerEntry[]
+  commissionRecords       CommissionRecord[]
+  settlements             Settlement[]             @relation("SettlementParty")
+  settlementsCreated      Settlement[]             @relation("SettlementCreatedBy")
+  settlementsApproved     Settlement[]             @relation("SettlementApprovedBy")
+  invoices                Invoice[]
+  expensesRecorded        Expense[]
+  // monetization
+  subscriptions           Subscription[]
+  sponsoredListings       SponsoredListing[]
+  discountRedemptions     DiscountRedemption[]
+  // ai
+  aiCreditWallet          AiCreditWallet?
+  aiCreditTxns            AiCreditTxn[]
+  aiPurchases             AiPurchase[]
+  aiDesignSessions        AiDesignSession[]
+  aiRequests              AiRequest[]
+  // engagement & ops
+  notifications           Notification[]
+  notificationPreferences NotificationPreference[]
+  pushTokens              PushToken[]
+  savedEstimates          SavedEstimate[]
+  settingsUpdated         AppSetting[]
+
+  @@index([status])
+  @@index([cityId])
+  @@index([avatarMediaId])
+  @@index([createdAt])
+  @@index([roles], type: Gin)
+}
+
+model AuthIdentity {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  userId         String       @db.Uuid
+  provider       AuthProvider
+  /// Phone E.164 / lowercased email / Google `sub`.
+  providerUserId String
+  email          String?
+  /// GOOGLE / APPLE: the account holder's name as shared by the provider (ENGAGEMENT "linked accounts").
+  displayName    String?
+  verifiedAt     DateTime?    @db.Timestamptz(3)
+  lastUsedAt     DateTime?    @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerUserId])
+  @@index([userId])
+}
+
+/// One row per refresh token. Rotation creates a new row in the same family and marks the old one
+/// rotated; presenting a rotated token again revokes the whole family (reuse detection).
+model Session {
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  userId              String    @db.Uuid
+  /// SHA-256 (hex) of the opaque refresh token. The token itself is never stored.
+  refreshTokenHash    String    @unique
+  familyId            String    @db.Uuid
+  rotatedAt           DateTime? @db.Timestamptz(3)
+  replacedBySessionId String?   @db.Uuid
+  userAgent           String?
+  ip                  String?
+  deviceName          String?
+  platform            String?
+  lastUsedAt          DateTime  @default(now()) @db.Timestamptz(3)
+  expiresAt           DateTime  @db.Timestamptz(3)
+  revokedAt           DateTime? @db.Timestamptz(3)
+  revokeReason        String?
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+model OtpRequest {
+  id                String            @id @default(uuid(7)) @db.Uuid
+  /// E.164
+  phone             String
+  purpose           OtpPurpose
+  /// HMAC-SHA256 (OTP_PEPPER) of the code - never the code itself.
+  codeHash          String
+  userId            String?           @db.Uuid
+  attempts          Int               @default(0)
+  maxAttempts       Int               @default(5)
+  resendCount       Int               @default(0)
+  expiresAt         DateTime          @db.Timestamptz(3)
+  consumedAt        DateTime?         @db.Timestamptz(3)
+  status            OtpStatus         @default(PENDING)
+  ip                String?
+  userAgent         String?
+  smsProvider       String?
+  providerMessageId String?
+  deliveryStatus    SmsDeliveryStatus @default(QUEUED)
+  deliveryError     String?
+  sentAt            DateTime?         @db.Timestamptz(3)
+  deliveredAt       DateTime?         @db.Timestamptz(3)
+  costPkr           Int?
+  createdAt         DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime          @updatedAt @db.Timestamptz(3)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([phone, createdAt])
+  @@index([ip, createdAt])
+  @@index([userId])
+  @@index([providerMessageId])
+  @@index([status])
+}
+
+model EmailToken {
+  id                String            @id @default(uuid(7)) @db.Uuid
+  userId            String?           @db.Uuid
+  /// Lowercased.
+  email             String
+  purpose           EmailTokenPurpose
+  /// HMAC/SHA-256 of the 6-digit code - never the code itself.
+  codeHash          String
+  attempts          Int               @default(0)
+  maxAttempts       Int               @default(5)
+  expiresAt         DateTime          @db.Timestamptz(3)
+  consumedAt        DateTime?         @db.Timestamptz(3)
+  ip                String?
+  /// When the email provider accepted the message (null = not sent / provider failed).
+  sentAt            DateTime?         @db.Timestamptz(3)
+  /// Email adapter key ("resend", "smtp", "console") and its message id - diagnostics only.
+  emailProvider     String?
+  providerMessageId String?
+  createdAt         DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime          @updatedAt @db.Timestamptz(3)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([email, purpose])
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model IdempotencyRecord {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  /// Client-supplied Idempotency-Key header (uuid).
+  key          String
+  userId       String   @db.Uuid
+  /// e.g. "payments.create", "orders.checkout"
+  scope        String
+  /// SHA-256 of the canonical request; the same key with a different request is a 409.
+  requestHash  String
+  /// null while the original request is still being processed.
+  statusCode   Int?
+  responseBody Json?
+  expiresAt    DateTime @db.Timestamptz(3)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, scope, key])
+  @@index([expiresAt])
+}
+
+/// Append-only security & administration audit trail (no updatedAt by design).
+model AuditLog {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  actorUserId String?  @db.Uuid
+  /// e.g. "user.suspend", "settings.update", "auth.password.reset"
+  action      String
+  entityType  String
+  entityId    String?
+  before      Json?
+  after       Json?
+  ip          String?
+  userAgent   String?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorUserId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+// =====================================================================================================
+// === MEDIA === (core, owner: FOUNDATION) - ARCHITECTURE.md §5
+// Every FK to MediaAsset uses onDelete: Restrict, so a media row that is attached anywhere cannot be
+// deleted (DELETE /api/v1/media/:id answers 409 "in use").
+// =====================================================================================================
+
+enum MediaKind {
+  AVATAR
+  PROJECT_PHOTO
+  AI_ORIGINAL
+  AI_GENERATED
+  PRODUCT_IMAGE
+  PORTFOLIO
+  PROGRESS_PHOTO
+  COMPLETION_PHOTO
+  VERIFICATION_DOC
+  CHAT_ATTACHMENT
+  REVIEW_PHOTO
+  STORE_LOGO
+  STORE_BANNER
+  BANNER
+}
+
+enum MediaVisibility {
+  PUBLIC
+  PRIVATE
+}
+
+model MediaAsset {
+  id            String          @id @default(uuid(7)) @db.Uuid
+  ownerUserId   String          @db.Uuid
+  kind          MediaKind
+  visibility    MediaVisibility
+  /// "local" | "s3" - the storage driver holding the object.
+  storageDriver String          @default("local")
+  /// Random 128-bit hex key + extension, e.g. 3f9a0c…e1.webp (unique, unguessable).
+  storageKey    String          @unique
+  mimeType      String
+  /// Bytes of the stored (re-encoded) file.
+  size          Int
+  width         Int
+  height        Int
+  /// SHA-256 (hex) of the stored bytes.
+  sha256        String
+  /// Public photo credit shown next to the photo, required by its licence (e.g. "Photo: Jane Doe, CC BY-SA 4.0,
+  /// Wikimedia Commons"). null = no credit needed (own photos, Pixabay).
+  credit        String?
+  createdAt     DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime        @updatedAt @db.Timestamptz(3)
+
+  owner User @relation("MediaAssetOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+
+  userAvatars           User[]                 @relation("UserAvatar")
+  professionalAvatars   ProfessionalProfile[]  @relation("ProfessionalAvatar")
+  professionalCovers    ProfessionalProfile[]  @relation("ProfessionalCover")
+  supplierLogos         SupplierProfile[]      @relation("SupplierLogo")
+  supplierBanners       SupplierProfile[]      @relation("SupplierBanner")
+  productImages         ProductImage[]
+  portfolioImages       PortfolioImage[]
+  verificationDocuments VerificationDocument[]
+  projectPhotos         ProjectPhoto[]
+  progressPhotos        ProgressPhoto[]
+  reviewPhotos          ReviewPhoto[]
+  homeBanners           HomeBanner[]
+  aiSessionOriginals    AiDesignSession[]
+  aiGenerationResults   AiGeneration[]
+  serviceImages         Service[]              @relation("ServiceImage")
+
+  @@index([ownerUserId])
+  @@index([kind])
+  @@index([sha256])
+  @@index([createdAt])
+}
+
+// =====================================================================================================
+// === LOCATIONS ===  (owner: CATALOG; addresses: ENGAGEMENT)
+// =====================================================================================================
+
+enum CityStatus {
+  ACTIVE
+  COMING_SOON
+  INACTIVE
+}
+
+model Province {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  name      String   @unique
+  /// ICT, PB, SD, KP, BA, GB, AJK
+  code      String   @unique
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  cities City[]
+}
+
+model City {
+  id         String     @id @default(uuid(7)) @db.Uuid
+  provinceId String     @db.Uuid
+  name       String
+  slug       String     @unique
+  status     CityStatus @default(COMING_SOON)
+  isPilot    Boolean    @default(false)
+  lat        Float?
+  lng        Float?
+  sortOrder  Int        @default(0)
+  createdAt  DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime   @updatedAt @db.Timestamptz(3)
+
+  province Province @relation(fields: [provinceId], references: [id], onDelete: Restrict)
+
+  areas                    Area[]
+  users                    User[]
+  addresses                Address[]
+  professionals            ProfessionalProfile[]
+  professionalServiceAreas ProfessionalServiceArea[]
+  portfolioItems           PortfolioItem[]
+  suppliers                SupplierProfile[]
+  supplierDeliveryAreas    SupplierDeliveryArea[]
+  projects                 Project[]
+  orderGroups              OrderGroup[]
+  aiDesignSessions         AiDesignSession[]
+  rateCards                RateCard[]
+  homeBanners              HomeBanner[]
+
+  @@unique([provinceId, name])
+  @@index([provinceId])
+  @@index([status, sortOrder])
+}
+
+/// Localities, sectors and housing societies inside a city.
+model Area {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  cityId    String   @db.Uuid
+  name      String
+  slug      String
+  active    Boolean  @default(true)
+  lat       Float?
+  lng       Float?
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  city City @relation(fields: [cityId], references: [id], onDelete: Restrict)
+
+  addresses                Address[]
+  professionalServiceAreas ProfessionalServiceArea[]
+  supplierDeliveryAreas    SupplierDeliveryArea[]
+  projects                 Project[]
+
+  @@unique([cityId, slug])
+  @@index([cityId, active])
+}
+
+model Address {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  userId       String   @db.Uuid
+  label        String?
+  contactName  String
+  /// E.164 Pakistani mobile.
+  contactPhone String
+  line1        String
+  line2        String?
+  areaId       String?  @db.Uuid
+  cityId       String   @db.Uuid
+  postalCode   String?
+  lat          Float?
+  lng          Float?
+  notes        String?
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  area Area? @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  city City  @relation(fields: [cityId], references: [id], onDelete: Restrict)
+
+  projects    Project[]
+  orderGroups OrderGroup[]
+
+  @@index([userId])
+  @@index([cityId])
+  @@index([areaId])
+}
+
+// =====================================================================================================
+// === CATALOG ===  (owner: CATALOG; supplier product management: COMMERCE)
+// =====================================================================================================
+
+enum CatalogKind {
+  PRODUCT
+  SERVICE
+  BOTH
+}
+
+enum UnitDimension {
+  COUNT
+  AREA
+  VOLUME
+  WEIGHT
+  LENGTH
+  LOAD
+  PROJECT
+  TIME
+}
+
+enum ProductStatus {
+  DRAFT
+  PENDING_REVIEW
+  ACTIVE
+  INACTIVE
+  REJECTED
+  ARCHIVED
+}
+
+enum DeliveryChargeType {
+  SUPPLIER_AREA_FEE
+  FREE
+  FIXED_PER_LINE
+  PER_UNIT
+}
+
+enum InventoryReason {
+  RESTOCK
+  ADJUSTMENT
+  ORDER_RESERVED
+  ORDER_RELEASED
+}
+
+/// Exactly the 8 main categories (seeded).
+model Category {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  slug        String   @unique
+  name        String
+  shortName   String
+  description String?
+  /// lucide icon name (kebab-case), e.g. "sprout".
+  icon        String?
+  /// Frontend photo key (poday_wala_frontend/src/constants/photos.ts).
+  imageKey    String?
+  sortOrder   Int      @default(0)
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  subcategories          Subcategory[]
+  services               Service[]
+  products               Product[]
+  professionalCategories ProfessionalCategory[]
+  projectCategories      ProjectCategory[]
+  commissionRules        CommissionRule[]
+  sponsoredListings      SponsoredListing[]
+  rateCards              RateCard[]
+
+  @@index([active, sortOrder])
+}
+
+model Subcategory {
+  id          String      @id @default(uuid(7)) @db.Uuid
+  categoryId  String      @db.Uuid
+  /// Unique within its category (the same name may exist in two categories).
+  slug        String
+  name        String
+  kind        CatalogKind
+  description String?
+  sortOrder   Int         @default(0)
+  active      Boolean     @default(true)
+  /// CATALOG: three-level catalogue. null = a level-2 section of the category (e.g. "Flowering plants");
+  /// set = a level-3 sub-section of that section (e.g. "Roses"). Always the same category as the parent.
+  parentId    String?     @db.Uuid
+  /// CATALOG: lucide icon name (kebab-case) for section tiles, e.g. "flower-2".
+  icon        String?
+  createdAt   DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime    @updatedAt @db.Timestamptz(3)
+
+  category Category     @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  parent   Subcategory? @relation("SubcategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+
+  children        Subcategory[]    @relation("SubcategoryTree")
+  services        Service[]
+  products        Product[]
+  commissionRules CommissionRule[]
+
+  @@unique([categoryId, slug])
+  @@index([categoryId, sortOrder])
+  @@index([kind])
+  @@index([parentId])
+}
+
+model Unit {
+  id         String        @id @default(uuid(7)) @db.Uuid
+  /// e.g. PER_PLANT, PER_SQ_FT
+  code       String        @unique
+  /// e.g. "Per sq ft"
+  label      String
+  /// e.g. "sq ft"
+  shortLabel String
+  dimension  UnitDimension
+  active     Boolean       @default(true)
+  sortOrder  Int           @default(0)
+  createdAt  DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime      @updatedAt @db.Timestamptz(3)
+
+  services             Service[]
+  products             Product[]
+  professionalServices ProfessionalService[]
+  rateCards            RateCard[]
+}
+
+/// Standard service types professionals can offer (Paver installation, Ground leveling, ...).
+model Service {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  categoryId    String   @db.Uuid
+  subcategoryId String?  @db.Uuid
+  slug          String   @unique
+  name          String
+  description   String?
+  defaultUnitId String?  @db.Uuid
+  /// Optional service photo (PUBLIC PRODUCT_IMAGE media set by CATALOG staff or the Pixabay photo import).
+  imageMediaId  String?  @db.Uuid
+  active        Boolean  @default(true)
+  sortOrder     Int      @default(0)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+
+  category    Category     @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  subcategory Subcategory? @relation(fields: [subcategoryId], references: [id], onDelete: Restrict)
+  defaultUnit Unit?        @relation(fields: [defaultUnitId], references: [id], onDelete: Restrict)
+  imageMedia  MediaAsset?  @relation("ServiceImage", fields: [imageMediaId], references: [id], onDelete: Restrict)
+
+  professionalServices ProfessionalService[]
+  projectServices      ProjectService[]
+  rateCards            RateCard[]
+
+  @@index([categoryId, sortOrder])
+  @@index([subcategoryId])
+  @@index([defaultUnitId])
+  @@index([imageMediaId])
+}
+
+/// A product is purchasable only if status ACTIVE, supplier APPROVED and not suspended, and
+/// (if trackInventory) stockQuantity >= minOrderQty.
+model Product {
+  id                 String             @id @default(uuid(7)) @db.Uuid
+  supplierId         String             @db.Uuid
+  categoryId         String             @db.Uuid
+  subcategoryId      String?            @db.Uuid
+  name               String
+  /// Unique per supplier.
+  slug               String
+  description        String?
+  /// Key/value list: [{ "key": "Thickness", "value": "60 mm" }]
+  specs              Json               @default("[]")
+  unitId             String             @db.Uuid
+  /// PKR per unit, set by the supplier (never invented).
+  price              Int
+  compareAtPrice     Int?
+  /// Quantities may be decimals for area/volume units.
+  minOrderQty        Float              @default(1)
+  maxOrderQty        Float?
+  stepQty            Float              @default(1)
+  stockQuantity      Float              @default(0)
+  trackInventory     Boolean            @default(true)
+  status             ProductStatus      @default(DRAFT)
+  rejectionReason    String?
+  deliveryChargeType DeliveryChargeType @default(SUPPLIER_AREA_FEE)
+  deliveryCharge     Int                @default(0)
+  leadTimeDays       Int                @default(0)
+  isFeatured         Boolean            @default(false)
+  featuredUntil      DateTime?          @db.Timestamptz(3)
+  ratingAvg          Float              @default(0)
+  ratingCount        Int                @default(0)
+  soldCount          Int                @default(0)
+  /// Sample listing from the opt-in demo seed (labelled "Sample").
+  isDemo             Boolean            @default(false)
+  /// COMMERCE: colours the product is sold in: [{ "name": "Pink", "hex": "#E68FAC" }] (names from the shared
+  /// palette, src/modules/suppliers/colors.ts). [] = no colour choice. The price never depends on the colour.
+  colorOptions       Json               @default("[]")
+  /// SINGLE-VENDOR (WS2): "price on quotation" item (e.g. custom stone work). Shown with "Price on quotation",
+  /// never added to the cart; `price` is then only an indicative figure (may be 0). Requested via a service quote.
+  quoteOnly          Boolean            @default(false)
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+
+  supplier    SupplierProfile @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  category    Category        @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  subcategory Subcategory?    @relation(fields: [subcategoryId], references: [id], onDelete: Restrict)
+  unit        Unit            @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  images             ProductImage[]
+  inventoryMovements InventoryMovement[]
+  cartItems          CartItem[]
+  orderItems         OrderItem[]
+  reviews            Review[]
+  commissionRules    CommissionRule[]
+  sponsoredListings  SponsoredListing[]
+  /// COMMERCE: size options ("Small / Medium / Large"). When a product has active variants, price is the lowest
+  /// active variant price ("from Rs X") and stockQuantity the sum of active variant stock (kept in sync in code).
+  variants           ProductVariant[]
+
+  @@unique([supplierId, slug])
+  @@index([supplierId, status])
+  @@index([categoryId, status])
+  @@index([subcategoryId])
+  @@index([unitId])
+  @@index([status, createdAt])
+  @@index([price])
+  // Marketplace listing sorts (catalog: popular / rating).
+  @@index([status, soldCount])
+  @@index([status, ratingAvg])
+}
+
+model ProductImage {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  productId String   @db.Uuid
+  mediaId   String   @db.Uuid
+  sortOrder Int      @default(0)
+  alt       String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  product Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  media   MediaAsset @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, mediaId])
+  @@index([mediaId])
+}
+
+/// COMMERCE: a size option of a product (e.g. "Medium" - "10-12 inch pot", Rs 1,500). The customer picks one; the
+/// server always charges the chosen variant's price. Variants are deactivated (never deleted) once ordered.
+model ProductVariant {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  productId      String   @db.Uuid
+  /// e.g. "Small", "Medium", "Large" (unique per product).
+  label          String
+  /// e.g. "8 inch pot, about 1 ft tall".
+  description    String?
+  /// Whole PKR per unit, set by the supplier.
+  price          Int
+  compareAtPrice Int?
+  /// Used only when the product tracks inventory.
+  stockQuantity  Float    @default(0)
+  sortOrder      Int      @default(0)
+  active         Boolean  @default(true)
+  /// Preselected size on the product page (one per product).
+  isDefault      Boolean  @default(false)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  cartItems          CartItem[]
+  orderItems         OrderItem[]
+  inventoryMovements InventoryMovement[]
+
+  @@unique([productId, label])
+  @@index([productId, active, sortOrder])
+}
+
+model InventoryMovement {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  productId    String          @db.Uuid
+  /// COMMERCE: the size whose stock moved (null = product-level stock).
+  variantId    String?         @db.Uuid
+  /// Positive = stock in, negative = stock out.
+  delta        Float
+  /// Stock level after this movement (audit snapshot).
+  balanceAfter Float?
+  reason       InventoryReason
+  refType      String?
+  refId        String?
+  note         String?
+  actorUserId  String?         @db.Uuid
+  createdAt    DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime        @updatedAt @db.Timestamptz(3)
+
+  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  actor   User?           @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([productId, createdAt])
+  @@index([variantId])
+  @@index([refType, refId])
+  @@index([actorUserId])
+}
+
+// =====================================================================================================
+// === PROFESSIONALS & SUPPLIERS ===  (owners: PROS for professionals, COMMERCE for suppliers)
+// =====================================================================================================
+
+enum VerificationStatus {
+  NOT_SUBMITTED
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum PricingType {
+  FIXED
+  STARTING_FROM
+  QUOTE_ONLY
+}
+
+enum VerificationSubject {
+  PROFESSIONAL
+  SUPPLIER
+}
+
+enum VerificationDocType {
+  CNIC_FRONT
+  CNIC_BACK
+  BUSINESS_REGISTRATION
+  NTN_CERTIFICATE
+  UTILITY_BILL
+  TRADE_LICENSE
+  OTHER
+}
+
+model ProfessionalProfile {
+  id                 String             @id @default(uuid(7)) @db.Uuid
+  userId             String             @unique @db.Uuid
+  displayName        String
+  businessName       String?
+  bio                String?
+  experienceYears    Int                @default(0)
+  teamSize           Int?
+  cityId             String             @db.Uuid
+  avatarMediaId      String?            @db.Uuid
+  coverMediaId       String?            @db.Uuid
+  verificationStatus VerificationStatus @default(NOT_SUBMITTED)
+  verifiedAt         DateTime?          @db.Timestamptz(3)
+  ratingAvg          Float              @default(0)
+  ratingCount        Int                @default(0)
+  completedJobsCount Int                @default(0)
+  /// Weekly schedule: { "mon": [{ "start": "09:00", "end": "18:00" }], ... }
+  availability       Json?
+  acceptingWork      Boolean            @default(true)
+  pricingNotes       String?
+  minProjectValue    Int?
+  featuredUntil      DateTime?          @db.Timestamptz(3)
+  payoutAccountTitle String?
+  payoutBankName     String?
+  /// AES-256-GCM ciphertext (src/lib/crypto.ts encryptField). DTOs only ever show it masked.
+  payoutIban         String?
+  isDemo             Boolean            @default(false)
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  city        City        @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  avatarMedia MediaAsset? @relation("ProfessionalAvatar", fields: [avatarMediaId], references: [id], onDelete: Restrict)
+  coverMedia  MediaAsset? @relation("ProfessionalCover", fields: [coverMediaId], references: [id], onDelete: Restrict)
+
+  categories        ProfessionalCategory[]
+  services          ProfessionalService[]
+  serviceAreas      ProfessionalServiceArea[]
+  portfolioItems    PortfolioItem[]
+  projectInvites    ProjectInvite[]
+  quotations        Quotation[]
+  bookings          Booking[]
+  conversations     Conversation[]
+  reviews           Review[]
+  commissionRules   CommissionRule[]
+  sponsoredListings SponsoredListing[]
+
+  @@index([cityId])
+  @@index([verificationStatus])
+  @@index([avatarMediaId])
+  @@index([coverMediaId])
+  @@index([ratingAvg])
+}
+
+model ProfessionalCategory {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  professionalId String   @db.Uuid
+  categoryId     String   @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  professional ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  category     Category            @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  @@unique([professionalId, categoryId])
+  @@index([categoryId])
+}
+
+/// A professional's offering of a standard Service and their pricing preference.
+model ProfessionalService {
+  id             String      @id @default(uuid(7)) @db.Uuid
+  professionalId String      @db.Uuid
+  serviceId      String      @db.Uuid
+  pricingType    PricingType @default(QUOTE_ONLY)
+  /// PKR per unit; required unless QUOTE_ONLY.
+  price          Int?
+  unitId         String?     @db.Uuid
+  description    String?
+  active         Boolean     @default(true)
+  createdAt      DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime    @updatedAt @db.Timestamptz(3)
+
+  professional ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  service      Service             @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  unit         Unit?               @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@unique([professionalId, serviceId])
+  @@index([serviceId])
+  @@index([unitId])
+}
+
+model ProfessionalServiceArea {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  professionalId String   @db.Uuid
+  cityId         String   @db.Uuid
+  /// null = the whole city.
+  areaId         String?  @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  professional ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  city         City                @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  area         Area?               @relation(fields: [areaId], references: [id], onDelete: Restrict)
+
+  @@unique([professionalId, cityId, areaId])
+  @@index([cityId])
+  @@index([areaId])
+}
+
+model PortfolioItem {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  professionalId String    @db.Uuid
+  title          String
+  description    String?
+  cityId         String?   @db.Uuid
+  completedOn    DateTime? @db.Date
+  /// Set when this is a verified Poday Wala job.
+  bookingId      String?   @db.Uuid
+  sortOrder      Int       @default(0)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  professional ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  city         City?               @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  booking      Booking?            @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+
+  images PortfolioImage[]
+
+  @@index([professionalId, sortOrder])
+  @@index([cityId])
+  @@index([bookingId])
+}
+
+model PortfolioImage {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  portfolioItemId String   @db.Uuid
+  mediaId         String   @db.Uuid
+  sortOrder       Int      @default(0)
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+
+  portfolioItem PortfolioItem @relation(fields: [portfolioItemId], references: [id], onDelete: Cascade)
+  media         MediaAsset    @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@index([portfolioItemId])
+  @@index([mediaId])
+}
+
+model SupplierProfile {
+  id                 String             @id @default(uuid(7)) @db.Uuid
+  userId             String             @unique @db.Uuid
+  businessName       String
+  slug               String             @unique
+  description        String?
+  logoMediaId        String?            @db.Uuid
+  bannerMediaId      String?            @db.Uuid
+  cityId             String             @db.Uuid
+  addressLine        String?
+  /// E.164
+  businessPhone      String?
+  verificationStatus VerificationStatus @default(NOT_SUBMITTED)
+  verifiedAt         DateTime?          @db.Timestamptz(3)
+  ratingAvg          Float              @default(0)
+  ratingCount        Int                @default(0)
+  featuredUntil      DateTime?          @db.Timestamptz(3)
+  payoutAccountTitle String?
+  payoutBankName     String?
+  /// AES-256-GCM ciphertext (src/lib/crypto.ts encryptField). DTOs only ever show it masked.
+  payoutIban         String?
+  isDemo             Boolean            @default(false)
+  /// COMMERCE: categories the store sells in (Category ids; no FK - reference data). Used for storefront filters.
+  categoryIds        String[]           @default([]) @db.Uuid
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  city        City        @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  logoMedia   MediaAsset? @relation("SupplierLogo", fields: [logoMediaId], references: [id], onDelete: Restrict)
+  bannerMedia MediaAsset? @relation("SupplierBanner", fields: [bannerMediaId], references: [id], onDelete: Restrict)
+
+  products          Product[]
+  deliveryAreas     SupplierDeliveryArea[]
+  orders            Order[]
+  reviews           Review[]
+  commissionRules   CommissionRule[]
+  sponsoredListings SponsoredListing[]
+
+  @@index([cityId])
+  @@index([verificationStatus])
+  @@index([logoMediaId])
+  @@index([bannerMediaId])
+}
+
+model SupplierDeliveryArea {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  supplierId     String   @db.Uuid
+  cityId         String   @db.Uuid
+  /// null = the whole city.
+  areaId         String?  @db.Uuid
+  deliveryFee    Int      @default(0)
+  minOrderAmount Int?
+  etaDays        Int      @default(2)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  supplier SupplierProfile @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  city     City            @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  area     Area?           @relation(fields: [areaId], references: [id], onDelete: Restrict)
+
+  @@unique([supplierId, cityId, areaId])
+  @@index([cityId])
+  @@index([areaId])
+}
+
+model VerificationSubmission {
+  id                     String              @id @default(uuid(7)) @db.Uuid
+  userId                 String              @db.Uuid
+  subjectType            VerificationSubject
+  /// AES-256-GCM ciphertext. DTOs always show it masked.
+  cnicNumber             String
+  businessRegistrationNo String?
+  ntn                    String?
+  notes                  String?
+  status                 VerificationStatus  @default(PENDING)
+  reviewedByUserId       String?             @db.Uuid
+  reviewedAt             DateTime?           @db.Timestamptz(3)
+  rejectionReason        String?
+  createdAt              DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime            @updatedAt @db.Timestamptz(3)
+
+  user       User  @relation("VerificationSubmitter", fields: [userId], references: [id], onDelete: Restrict)
+  reviewedBy User? @relation("VerificationReviewer", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+
+  documents VerificationDocument[]
+
+  @@index([userId])
+  @@index([subjectType, status])
+  @@index([status, createdAt])
+  @@index([reviewedByUserId])
+}
+
+model VerificationDocument {
+  id           String              @id @default(uuid(7)) @db.Uuid
+  submissionId String              @db.Uuid
+  type         VerificationDocType
+  mediaId      String              @db.Uuid
+  createdAt    DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime            @updatedAt @db.Timestamptz(3)
+
+  submission VerificationSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  media      MediaAsset             @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@index([submissionId])
+  @@index([mediaId])
+}
+
+// =====================================================================================================
+// === PROJECTS ===  (owner: PROJECTS; reviews: CATALOG; complaints & disputes: PROJECTS/support)
+// =====================================================================================================
+
+enum ProjectStatus {
+  DRAFT
+  SUBMITTED
+  AWAITING_QUOTATIONS
+  QUOTATIONS_RECEIVED
+  PROFESSIONAL_SELECTED
+  AWAITING_PAYMENT
+  PAID
+  SCHEDULED
+  IN_PROGRESS
+  AWAITING_CUSTOMER_APPROVAL
+  COMPLETED
+  CANCELLED
+  DISPUTED
+  REFUND_PENDING
+  REFUNDED
+}
+
+enum ProjectSource {
+  MANUAL
+  AI_DESIGN
+  DIRECT_BOOKING
+  MAINTENANCE
+  CORPORATE
+}
+
+enum PropertyType {
+  HOUSE
+  APARTMENT_ROOFTOP
+  FARMHOUSE
+  HOUSING_SOCIETY
+  COMMERCIAL
+  OFFICE
+  HOTEL
+  RESTAURANT
+  SCHOOL
+  OTHER
+}
+
+enum ProjectPhotoKind {
+  SITE
+  REFERENCE
+  AI_ORIGINAL
+  AI_DESIGN
+  PROGRESS
+  COMPLETION
+}
+
+enum InviteStatus {
+  INVITED
+  VIEWED
+  DECLINED
+  QUOTED
+  EXPIRED
+}
+
+enum QuotationStatus {
+  SUBMITTED
+  REVISED
+  WITHDRAWN
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum PaymentPlan {
+  FULL_UPFRONT
+  MILESTONES
+}
+
+enum LineItemType {
+  MATERIAL
+  LABOUR
+  TRANSPORT
+  OTHER
+}
+
+enum BookingStatus {
+  AWAITING_PAYMENT
+  CONFIRMED
+  SCHEDULED
+  IN_PROGRESS
+  AWAITING_CUSTOMER_APPROVAL
+  COMPLETED
+  CANCELLED
+  DISPUTED
+  REFUND_PENDING
+  REFUNDED
+}
+
+enum RecurrenceInterval {
+  MONTHLY
+}
+
+enum MilestoneStatus {
+  PENDING
+  AWAITING_PAYMENT
+  PAID
+  IN_PROGRESS
+  SUBMITTED
+  APPROVED
+  DISPUTED
+}
+
+enum ProgressType {
+  PROGRESS
+  COMPLETION
+}
+
+enum ReviewTarget {
+  PROFESSIONAL
+  SUPPLIER
+  PRODUCT
+}
+
+enum ReviewStatus {
+  PUBLISHED
+  HIDDEN
+  FLAGGED
+}
+
+enum ComplaintType {
+  COMPLAINT
+  DISPUTE
+}
+
+enum ComplaintStatus {
+  OPEN
+  IN_REVIEW
+  AWAITING_USER
+  RESOLVED
+  REJECTED
+}
+
+enum ResolutionType {
+  NO_ACTION
+  PARTIAL_REFUND
+  FULL_REFUND
+  REWORK
+  WARNING
+  OTHER
+}
+
+model Project {
+  id                   String         @id @default(uuid(7)) @db.Uuid
+  /// PW-PRJ-XXXXXX
+  ref                  String         @unique
+  customerId           String         @db.Uuid
+  title                String
+  description          String?
+  source               ProjectSource  @default(MANUAL)
+  propertyType         PropertyType   @default(HOUSE)
+  /// Free text, e.g. "5 Marla", "1 Kanal".
+  plotSize             String?
+  areaSqft             Float?
+  dimensions           Json?
+  budgetMin            Int?
+  budgetMax            Int?
+  cityId               String         @db.Uuid
+  areaId               String?        @db.Uuid
+  addressId            String?        @db.Uuid
+  addressText          String?
+  lat                  Float?
+  lng                  Float?
+  preferredStartDate   DateTime?      @db.Timestamptz(3)
+  siteVisitRequested   Boolean        @default(false)
+  status               ProjectStatus  @default(DRAFT)
+  /// The AI design (AiGeneration) this project was created from.
+  aiDesignId           String?        @db.Uuid
+  selectedQuotationId  String?        @unique @db.Uuid
+  isCorporate          Boolean        @default(false)
+  corporateInfo        Json?
+  /// Indicative estimate snapshot (clearly labelled "indicative" in the app).
+  indicativeEstimate   Json?
+  materialsList        Json?
+  cancelledReason      String?
+  submittedAt          DateTime?      @db.Timestamptz(3)
+  completedAt          DateTime?      @db.Timestamptz(3)
+  cancelledAt          DateTime?      @db.Timestamptz(3)
+  /// PROJECTS: matching found no eligible professional (admins are notified; a job retries matching).
+  noMatches            Boolean        @default(false)
+  /// PROJECTS: when matching last ran.
+  matchedAt            DateTime?      @db.Timestamptz(3)
+  /// PROJECTS: professional the customer asked for (public profile "Request a quote"); invited in addition to the matches.
+  targetProfessionalId String?        @db.Uuid
+  /// PROJECTS: status before a dispute was opened (restored when the dispute is resolved).
+  statusBeforeDispute  ProjectStatus?
+  /// SINGLE-VENDOR: staff user who owns this request (no FK, like Order.refundId).
+  assignedStaffUserId  String?        @db.Uuid
+  /// SINGLE-VENDOR: site visit scheduled by staff.
+  siteVisitAt          DateTime?      @db.Timestamptz(3)
+  siteVisitNote        String?
+  createdAt            DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime       @updatedAt @db.Timestamptz(3)
+
+  customer          User          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  city              City          @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  area              Area?         @relation(fields: [areaId], references: [id], onDelete: Restrict)
+  address           Address?      @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  aiDesign          AiGeneration? @relation(fields: [aiDesignId], references: [id], onDelete: SetNull)
+  selectedQuotation Quotation?    @relation("ProjectSelectedQuotation", fields: [selectedQuotationId], references: [id], onDelete: SetNull)
+
+  categories       ProjectCategory[]
+  services         ProjectService[]
+  photos           ProjectPhoto[]
+  statusEvents     ProjectStatusEvent[]
+  invites          ProjectInvite[]
+  quotations       Quotation[]          @relation("ProjectQuotations")
+  booking          Booking?
+  conversations    Conversation[]
+  complaints       Complaint[]
+  aiDesignSessions AiDesignSession[]
+  savedEstimates   SavedEstimate[]
+
+  @@index([customerId, status])
+  @@index([status])
+  @@index([cityId])
+  @@index([areaId])
+  @@index([addressId])
+  @@index([aiDesignId])
+  @@index([createdAt])
+  @@index([assignedStaffUserId])
+}
+
+model ProjectCategory {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  projectId  String   @db.Uuid
+  categoryId String   @db.Uuid
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+
+  project  Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  @@unique([projectId, categoryId])
+  @@index([categoryId])
+}
+
+model ProjectService {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  projectId String   @db.Uuid
+  serviceId String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+
+  @@unique([projectId, serviceId])
+  @@index([serviceId])
+}
+
+model ProjectPhoto {
+  id        String           @id @default(uuid(7)) @db.Uuid
+  projectId String           @db.Uuid
+  mediaId   String           @db.Uuid
+  kind      ProjectPhotoKind @default(SITE)
+  caption   String?
+  sortOrder Int              @default(0)
+  createdAt DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime         @updatedAt @db.Timestamptz(3)
+
+  project Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  media   MediaAsset @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@index([projectId, sortOrder])
+  @@index([mediaId])
+}
+
+model ProjectStatusEvent {
+  id          String         @id @default(uuid(7)) @db.Uuid
+  projectId   String         @db.Uuid
+  fromStatus  ProjectStatus?
+  toStatus    ProjectStatus
+  actorUserId String?        @db.Uuid
+  note        String?
+  createdAt   DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime       @updatedAt @db.Timestamptz(3)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  actor   User?   @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([actorUserId])
+}
+
+/// Matching result: professionals whose categories AND service areas cover the project.
+model ProjectInvite {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  projectId      String       @db.Uuid
+  professionalId String       @db.Uuid
+  status         InviteStatus @default(INVITED)
+  matchedReason  String?
+  declineReason  String?
+  notifiedAt     DateTime?    @db.Timestamptz(3)
+  viewedAt       DateTime?    @db.Timestamptz(3)
+  respondedAt    DateTime?    @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+
+  project      Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  professional ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+
+  @@unique([projectId, professionalId])
+  @@index([professionalId, status])
+}
+
+model Quotation {
+  id                 String              @id @default(uuid(7)) @db.Uuid
+  /// PW-QTN-XXXXXX
+  ref                String              @unique
+  projectId          String              @db.Uuid
+  professionalId     String              @db.Uuid
+  status             QuotationStatus     @default(SUBMITTED)
+  revision           Int                 @default(1)
+  serviceDescription String
+  materialCost       Int                 @default(0)
+  labourCost         Int                 @default(0)
+  transportCost      Int                 @default(0)
+  otherCharges       Int                 @default(0)
+  otherChargesNote   String?
+  discount           Int                 @default(0)
+  /// Server-computed: material + labour + transport + other - discount.
+  total              Int
+  estimatedDays      Int?
+  proposedStartDate  DateTime?           @db.Timestamptz(3)
+  validUntil         DateTime            @db.Timestamptz(3)
+  terms              String?
+  notes              String?
+  paymentPlan        PaymentPlan         @default(FULL_UPFRONT)
+  submittedAt        DateTime            @default(now()) @db.Timestamptz(3)
+  acceptedAt         DateTime?           @db.Timestamptz(3)
+  rejectedAt         DateTime?           @db.Timestamptz(3)
+  rejectionReason    String?
+  withdrawnAt        DateTime?           @db.Timestamptz(3)
+  /// PROJECTS: recurring maintenance quotation (total = the price of one cycle).
+  isRecurring        Boolean             @default(false)
+  recurrenceInterval RecurrenceInterval?
+  /// PROJECTS: visits included in each recurring cycle.
+  visitsPerCycle     Int?
+  createdAt          DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime            @updatedAt @db.Timestamptz(3)
+
+  project      Project             @relation("ProjectQuotations", fields: [projectId], references: [id], onDelete: Restrict)
+  professional ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+
+  lineItems          QuotationLineItem[]
+  milestones         QuotationMilestone[]
+  revisions          QuotationRevision[]
+  booking            Booking?
+  selectedForProject Project?             @relation("ProjectSelectedQuotation")
+
+  @@unique([projectId, professionalId])
+  @@index([professionalId, status])
+  @@index([status])
+}
+
+model QuotationLineItem {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  quotationId String       @db.Uuid
+  type        LineItemType
+  description String
+  quantity    Float
+  unitLabel   String?
+  unitPrice   Int
+  total       Int
+  sortOrder   Int          @default(0)
+  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @db.Timestamptz(3)
+
+  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+
+  @@index([quotationId])
+}
+
+model QuotationMilestone {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  quotationId  String   @db.Uuid
+  sequence     Int
+  title        String
+  description  String?
+  amount       Int
+  dueAfterDays Int?
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+
+  @@unique([quotationId, sequence])
+}
+
+model QuotationRevision {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  quotationId String   @db.Uuid
+  revision    Int
+  snapshot    Json
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  quotation Quotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+
+  @@unique([quotationId, revision])
+}
+
+model Booking {
+  id                     String              @id @default(uuid(7)) @db.Uuid
+  /// PW-BKG-XXXXXX
+  ref                    String              @unique
+  projectId              String              @unique @db.Uuid
+  /// null for direct bookings.
+  quotationId            String?             @unique @db.Uuid
+  customerId             String              @db.Uuid
+  professionalId         String              @db.Uuid
+  totalAmount            Int
+  /// Commission rate snapshot at booking time (basis points).
+  commissionRateBps      Int
+  paymentPlan            PaymentPlan
+  status                 BookingStatus       @default(AWAITING_PAYMENT)
+  scheduledStart         DateTime?           @db.Timestamptz(3)
+  scheduledEnd           DateTime?           @db.Timestamptz(3)
+  startedAt              DateTime?           @db.Timestamptz(3)
+  completedAt            DateTime?           @db.Timestamptz(3)
+  approvedAt             DateTime?           @db.Timestamptz(3)
+  cancelledAt            DateTime?           @db.Timestamptz(3)
+  cancellationReason     String?
+  isRecurring            Boolean             @default(false)
+  recurrenceInterval     RecurrenceInterval?
+  nextCycleAt            DateTime?           @db.Timestamptz(3)
+  /// PROJECTS: visits included in each recurring cycle.
+  visitsPerCycle         Int?
+  /// PROJECTS: price of one recurring cycle (whole PKR); totalAmount grows by this amount for every new cycle.
+  cycleAmount            Int?
+  /// PROJECTS: future recurring cycles were stopped (no more cycle milestones are created).
+  recurringStoppedAt     DateTime?           @db.Timestamptz(3)
+  /// PROJECTS: when the first payment confirmed the booking.
+  confirmedAt            DateTime?           @db.Timestamptz(3)
+  /// PROJECTS: payout hold while a dispute is open - finance must not settle commission records of held bookings.
+  payoutHold             Boolean             @default(false)
+  /// PROJECTS: status before a dispute was opened (restored when the dispute is resolved).
+  statusBeforeDispute    BookingStatus?
+  /// PROJECTS: completion-approval reminders sent to the customer (completion is never auto-approved).
+  approvalReminderCount  Int                 @default(0)
+  lastApprovalReminderAt DateTime?           @db.Timestamptz(3)
+  createdAt              DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime            @updatedAt @db.Timestamptz(3)
+
+  project      Project             @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  quotation    Quotation?          @relation(fields: [quotationId], references: [id], onDelete: Restrict)
+  customer     User                @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  professional ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+
+  milestones        Milestone[]
+  progressUpdates   ProgressUpdate[]
+  reviews           Review[]
+  complaints        Complaint[]
+  commissionRecords CommissionRecord[]
+  portfolioItems    PortfolioItem[]
+  /// SINGLE-VENDOR: Poday Wala team members assigned to this job.
+  assignments       JobAssignment[]
+
+  @@index([customerId, status])
+  @@index([professionalId, status])
+  @@index([status])
+  @@index([nextCycleAt])
+  @@index([createdAt])
+}
+
+/// FULL_UPFRONT bookings have exactly one milestone for the full amount.
+model Milestone {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  bookingId   String          @db.Uuid
+  sequence    Int
+  title       String
+  description String?
+  amount      Int
+  status      MilestoneStatus @default(PENDING)
+  dueDate     DateTime?       @db.Timestamptz(3)
+  paidAt      DateTime?       @db.Timestamptz(3)
+  submittedAt DateTime?       @db.Timestamptz(3)
+  approvedAt  DateTime?       @db.Timestamptz(3)
+  /// PROJECTS: recurring cycle period covered by this milestone (null for one-off work).
+  cycleStart  DateTime?       @db.Timestamptz(3)
+  cycleEnd    DateTime?       @db.Timestamptz(3)
+  createdAt   DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime        @updatedAt @db.Timestamptz(3)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  commissionRecords CommissionRecord[]
+
+  @@unique([bookingId, sequence])
+  @@index([status])
+}
+
+model ProgressUpdate {
+  id              String       @id @default(uuid(7)) @db.Uuid
+  bookingId       String       @db.Uuid
+  authorUserId    String       @db.Uuid
+  type            ProgressType @default(PROGRESS)
+  title           String
+  body            String?
+  percentComplete Int?
+  createdAt       DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime     @updatedAt @db.Timestamptz(3)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  author  User    @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+
+  photos ProgressPhoto[]
+
+  @@index([bookingId, createdAt])
+  @@index([authorUserId])
+}
+
+model ProgressPhoto {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  progressUpdateId String   @db.Uuid
+  mediaId          String   @db.Uuid
+  sortOrder        Int      @default(0)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+
+  progressUpdate ProgressUpdate @relation(fields: [progressUpdateId], references: [id], onDelete: Cascade)
+  media          MediaAsset     @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@index([progressUpdateId])
+  @@index([mediaId])
+}
+
+model Conversation {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  projectId      String    @db.Uuid
+  customerId     String    @db.Uuid
+  professionalId String    @db.Uuid
+  lastMessageAt  DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  project      Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  customer     User                @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  professional ProfessionalProfile @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+
+  messages Message[]
+
+  @@unique([projectId, customerId, professionalId])
+  @@index([customerId, lastMessageAt])
+  @@index([professionalId, lastMessageAt])
+}
+
+model Message {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  conversationId     String    @db.Uuid
+  senderUserId       String    @db.Uuid
+  body               String
+  /// MediaAsset ids (CHAT_ATTACHMENT, private).
+  attachmentMediaIds String[]  @default([]) @db.Uuid
+  readAt             DateTime? @db.Timestamptz(3)
+  /// PROJECTS: server-side safety flag (OFF_PLATFORM_PAYMENT | CONTACT_SHARING) shown as a warning to both participants.
+  safetyFlag         String?
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(3)
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderUserId], references: [id], onDelete: Restrict)
+
+  @@index([conversationId, createdAt])
+  @@index([senderUserId])
+}
+
+// --- Reviews (owner: CATALOG) ------------------------------------------------------------------------
+
+/// Requires a COMPLETED booking / DELIVERED order owned by the author.
+model Review {
+  id             String       @id @default(uuid(7)) @db.Uuid
+  authorUserId   String       @db.Uuid
+  targetType     ReviewTarget
+  professionalId String?      @db.Uuid
+  supplierId     String?      @db.Uuid
+  productId      String?      @db.Uuid
+  bookingId      String?      @db.Uuid
+  orderId        String?      @db.Uuid
+  /// 1-5
+  rating         Int
+  title          String?
+  body           String?
+  status         ReviewStatus @default(PUBLISHED)
+  responseBody   String?
+  respondedAt    DateTime?    @db.Timestamptz(3)
+  reportCount    Int          @default(0)
+  lastReportedAt DateTime?    @db.Timestamptz(3)
+  /// Sample review from the opt-in demo seed.
+  isDemo         Boolean      @default(false)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+
+  author       User                 @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+  professional ProfessionalProfile? @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+  supplier     SupplierProfile?     @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  product      Product?             @relation(fields: [productId], references: [id], onDelete: Restrict)
+  booking      Booking?             @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  order        Order?               @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  photos  ReviewPhoto[]
+  reports ReviewReport[]
+
+  @@index([professionalId, status])
+  @@index([supplierId, status])
+  @@index([productId, status])
+  @@index([authorUserId])
+  @@index([bookingId])
+  @@index([orderId])
+  @@index([status, createdAt])
+}
+
+model ReviewPhoto {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  reviewId  String   @db.Uuid
+  mediaId   String   @db.Uuid
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  review Review     @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  media  MediaAsset @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@index([reviewId])
+  @@index([mediaId])
+}
+
+enum ReviewReportReason {
+  SPAM
+  OFFENSIVE
+  FALSE_INFORMATION
+  PRIVATE_INFORMATION
+  CONFLICT_OF_INTEREST
+  OTHER
+}
+
+/// A user's report of a review (one per reporter and review). Reports flag the review for admin
+/// moderation (Review.status FLAGGED, reportCount) - they never hide it automatically.
+model ReviewReport {
+  id             String             @id @default(uuid(7)) @db.Uuid
+  reviewId       String             @db.Uuid
+  /// The reporting user. Plain id (no relation) so the IDENTITY section stays untouched; users are
+  /// soft-deleted only, so the id never dangles.
+  reporterUserId String             @db.Uuid
+  reason         ReviewReportReason
+  details        String?
+  /// Set by admin moderation when the report has been handled.
+  resolvedAt     DateTime?          @db.Timestamptz(3)
+  createdAt      DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime           @updatedAt @db.Timestamptz(3)
+
+  review Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+
+  @@unique([reviewId, reporterUserId])
+  @@index([reporterUserId])
+  @@index([createdAt])
+}
+
+// --- Support: complaints & disputes (owner: PROJECTS) ------------------------------------------------
+
+model Complaint {
+  id              String          @id @default(uuid(7)) @db.Uuid
+  /// PW-CMP-XXXXXX
+  ref             String          @unique
+  raisedByUserId  String          @db.Uuid
+  againstUserId   String?         @db.Uuid
+  type            ComplaintType   @default(COMPLAINT)
+  /// Category key, e.g. "QUALITY", "DELAY", "PAYMENT", "DELIVERY", "OTHER".
+  category        String
+  subject         String
+  description     String
+  projectId       String?         @db.Uuid
+  bookingId       String?         @db.Uuid
+  orderId         String?         @db.Uuid
+  paymentId       String?         @db.Uuid
+  status          ComplaintStatus @default(OPEN)
+  resolution      String?
+  resolutionType  ResolutionType?
+  /// Refund issued as the resolution, if any.
+  refundId        String?         @db.Uuid
+  assignedAdminId String?         @db.Uuid
+  resolvedAt      DateTime?       @db.Timestamptz(3)
+  /// PROJECTS: a dispute holds the related payout until it is resolved.
+  payoutHold      Boolean         @default(false)
+  createdAt       DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(3)
+
+  raisedBy      User     @relation("ComplaintRaisedBy", fields: [raisedByUserId], references: [id], onDelete: Restrict)
+  againstUser   User?    @relation("ComplaintAgainst", fields: [againstUserId], references: [id], onDelete: SetNull)
+  assignedAdmin User?    @relation("ComplaintAssignee", fields: [assignedAdminId], references: [id], onDelete: SetNull)
+  project       Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  booking       Booking? @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  order         Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  payment       Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  refund        Refund?  @relation("ComplaintResolutionRefund", fields: [refundId], references: [id], onDelete: SetNull)
+
+  messages ComplaintMessage[]
+  refunds  Refund[]           @relation("RefundComplaint")
+
+  @@index([raisedByUserId])
+  @@index([againstUserId])
+  @@index([assignedAdminId])
+  @@index([status, createdAt])
+  @@index([projectId])
+  @@index([bookingId])
+  @@index([orderId])
+  @@index([paymentId])
+  @@index([refundId])
+}
+
+model ComplaintMessage {
+  id                 String   @id @default(uuid(7)) @db.Uuid
+  complaintId        String   @db.Uuid
+  authorUserId       String   @db.Uuid
+  body               String
+  attachmentMediaIds String[] @default([]) @db.Uuid
+  /// Internal admin notes are never shown to users.
+  isInternal         Boolean  @default(false)
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @db.Timestamptz(3)
+
+  complaint Complaint @relation(fields: [complaintId], references: [id], onDelete: Cascade)
+  author    User      @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+
+  @@index([complaintId, createdAt])
+  @@index([authorUserId])
+}
+
+// =====================================================================================================
+// === COMMERCE ===  (owner: COMMERCE) - cart, checkout, orders. There is NO cash on delivery.
+// =====================================================================================================
+
+enum OrderGroupStatus {
+  AWAITING_PAYMENT
+  PAID
+  PARTIALLY_REFUNDED
+  REFUNDED
+  CANCELLED
+  EXPIRED
+}
+
+enum OrderStatus {
+  AWAITING_PAYMENT
+  PAID
+  CONFIRMED
+  PROCESSING
+  OUT_FOR_DELIVERY
+  DELIVERED
+  COMPLETED
+  CANCELLED
+  REFUND_PENDING
+  REFUNDED
+}
+
+model Cart {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String   @unique @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  items    CartItem[]
+  /// ENGAGEMENT: abandoned-cart reminder bookkeeping (one reminder per cart state).
+  reminder CartReminder?
+}
+
+model CartItem {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  cartId    String   @db.Uuid
+  productId String   @db.Uuid
+  /// COMMERCE: the chosen size (required when the product has active variants).
+  variantId String?  @db.Uuid
+  /// COMMERCE: the chosen colour - canonical palette name, e.g. "Pink" (required when the product has colour options).
+  color     String?
+  /// Decimal quantities allowed for area/volume units.
+  quantity  Float
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  cart    Cart            @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  /// One line per cart + product + size + colour. Enforced in code under the cart row lock (cart/service.ts): a
+  /// unique index would treat NULL sizes / colours as distinct anyway.
+  @@index([cartId, productId, variantId])
+  @@index([productId])
+  @@index([variantId])
+}
+
+/// One checkout = one payment; split into one Order per supplier.
+model OrderGroup {
+  id              String           @id @default(uuid(7)) @db.Uuid
+  /// PW-CHK-XXXXXX
+  ref             String           @unique
+  customerId      String           @db.Uuid
+  /// Nullable so customers can delete addresses; addressSnapshot keeps the delivery address.
+  addressId       String?          @db.Uuid
+  addressSnapshot Json
+  cityId          String           @db.Uuid
+  subtotal        Int
+  deliveryTotal   Int
+  discountTotal   Int              @default(0)
+  total           Int
+  discountCodeId  String?          @db.Uuid
+  notes           String?
+  status          OrderGroupStatus @default(AWAITING_PAYMENT)
+  paidAt          DateTime?        @db.Timestamptz(3)
+  expiresAt       DateTime?        @db.Timestamptz(3)
+  /// COMMERCE: the SUCCESSFUL Payment (purpose ORDER) that paid this checkout (no FK; set by the ORDER handler).
+  paymentId       String?          @db.Uuid
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
+
+  customer     User          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  address      Address?      @relation(fields: [addressId], references: [id], onDelete: SetNull)
+  city         City          @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  discountCode DiscountCode? @relation(fields: [discountCodeId], references: [id], onDelete: Restrict)
+
+  orders              Order[]
+  discountRedemptions DiscountRedemption[]
+
+  @@index([customerId, createdAt])
+  @@index([status, expiresAt])
+  @@index([cityId])
+  @@index([addressId])
+  @@index([discountCodeId])
+  @@index([paymentId])
+}
+
+model Order {
+  id                    String      @id @default(uuid(7)) @db.Uuid
+  /// PW-ORD-XXXXXX
+  ref                   String      @unique
+  groupId               String      @db.Uuid
+  supplierId            String      @db.Uuid
+  customerId            String      @db.Uuid
+  subtotal              Int
+  deliveryFee           Int
+  discount              Int         @default(0)
+  total                 Int
+  /// Commission rate snapshot at checkout (basis points).
+  commissionRateBps     Int
+  status                OrderStatus @default(AWAITING_PAYMENT)
+  supplierNote          String?
+  cancelledReason       String?
+  cancelledAt           DateTime?   @db.Timestamptz(3)
+  confirmedAt           DateTime?   @db.Timestamptz(3)
+  deliveredAt           DateTime?   @db.Timestamptz(3)
+  completedAt           DateTime?   @db.Timestamptz(3)
+  estimatedDeliveryDate DateTime?   @db.Timestamptz(3)
+  /// COMMERCE: exact commission snapshot (whole PKR) computed at checkout from per-line rules; commissionRateBps
+  /// is then the blended rate. null on legacy rows (fallback: applyBps(subtotal + deliveryFee, commissionRateBps)).
+  commissionAmount      Int?
+  /// COMMERCE: when the payment for this order was captured (copied from the group).
+  paidAt                DateTime?   @db.Timestamptz(3)
+  /// COMMERCE: null while the order's stock is reserved; set when it was released (expiry, failure, cancellation).
+  stockReleasedAt       DateTime?   @db.Timestamptz(3)
+  /// COMMERCE: supplier delivery ETA (days) snapshot from the matched SupplierDeliveryArea.
+  deliveryEtaDays       Int?
+  /// COMMERCE: when a refund of this order was requested (order moved to REFUND_PENDING).
+  refundRequestedAt     DateTime?   @db.Timestamptz(3)
+  /// COMMERCE: Refund created for this order through the payments service (no FK; PAYMENTS owns Refund).
+  refundId              String?     @db.Uuid
+  createdAt             DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime    @updatedAt @db.Timestamptz(3)
+
+  group    OrderGroup      @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  supplier SupplierProfile @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  customer User            @relation(fields: [customerId], references: [id], onDelete: Restrict)
+
+  items             OrderItem[]
+  statusEvents      OrderStatusEvent[]
+  reviews           Review[]
+  complaints        Complaint[]
+  commissionRecords CommissionRecord[]
+
+  @@index([groupId])
+  @@index([supplierId, status])
+  @@index([customerId, createdAt])
+  @@index([status])
+  @@index([createdAt])
+  @@index([supplierId, paidAt])
+  @@index([status, deliveredAt])
+  @@index([refundId])
+}
+
+model OrderItem {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  orderId           String   @db.Uuid
+  productId         String   @db.Uuid
+  /// Snapshots taken at checkout.
+  productName       String
+  unitLabel         String
+  unitPrice         Int
+  quantity          Float
+  lineTotal         Int
+  deliveryCharge    Int      @default(0)
+  /// COMMERCE: commission rate (bps) resolved for this line at checkout (finance/commission.ts).
+  commissionRateBps Int?
+  /// COMMERCE: the size ordered (null for products without sizes, or if the size row is gone).
+  variantId         String?  @db.Uuid
+  /// COMMERCE: snapshot of the size name at checkout, e.g. "Medium" (unitPrice is the size price snapshot).
+  variantLabel      String?
+  /// COMMERCE: snapshot of the colour chosen at checkout, e.g. "Pink" (null when the product has no colours).
+  color             String?
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(3)
+
+  order   Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([productId])
+  @@index([variantId])
+}
+
+model OrderStatusEvent {
+  id          String       @id @default(uuid(7)) @db.Uuid
+  orderId     String       @db.Uuid
+  fromStatus  OrderStatus?
+  toStatus    OrderStatus
+  actorUserId String?      @db.Uuid
+  note        String?
+  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([orderId, createdAt])
+  @@index([actorUserId])
+}
+
+// =====================================================================================================
+// === PAYMENTS & FINANCE ===  (owner: PAYMENTS) - financial records are never cascaded away.
+// =====================================================================================================
+
+/// The ONLY payment methods. There is no cash / COD / OTC value - never add one (ARCHITECTURE.md §2 rule 2).
+enum PaymentMethod {
+  JAZZCASH
+  EASYPAISA
+  RAAST
+  CARD
+}
+
+enum PaymentPurpose {
+  ORDER
+  BOOKING
+  MILESTONE
+  AI_PACKAGE
+  SUBSCRIPTION
+  SPONSORED_LISTING
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCESSFUL
+  FAILED
+  EXPIRED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum PaymentEventKind {
+  INITIATE_REQUEST
+  INITIATE_RESPONSE
+  CALLBACK
+  IPN
+  WEBHOOK
+  INQUIRY
+  REFUND_REQUEST
+  REFUND_RESPONSE
+}
+
+enum RefundStatus {
+  REQUESTED
+  APPROVED
+  PROCESSING
+  COMPLETED
+  FAILED
+  REJECTED
+}
+
+enum LedgerTxnType {
+  PAYMENT_CAPTURE
+  COMMISSION_EARNED
+  REFUND
+  SETTLEMENT_PAYOUT
+  GATEWAY_FEE
+  ADJUSTMENT
+}
+
+enum LedgerAccount {
+  GATEWAY_CLEARING
+  PLATFORM_COMMISSION_REVENUE
+  PLATFORM_AI_REVENUE
+  PLATFORM_SUBSCRIPTION_REVENUE
+  PLATFORM_ADS_REVENUE
+  PROFESSIONAL_PAYABLE
+  SUPPLIER_PAYABLE
+  CUSTOMER_REFUNDS
+  GATEWAY_FEES_EXPENSE
+}
+
+enum CommissionScope {
+  DEFAULT_SERVICE
+  DEFAULT_PRODUCT
+  CATEGORY
+  SUBCATEGORY
+  PROFESSIONAL
+  SUPPLIER
+  PRODUCT
+  PROJECT_SOURCE
+  PROMOTION
+}
+
+enum CommissionKind {
+  SERVICE
+  PRODUCT
+}
+
+enum CommissionStatus {
+  PENDING
+  EARNED
+  REVERSED
+}
+
+enum PartyType {
+  PROFESSIONAL
+  SUPPLIER
+}
+
+enum SettlementStatus {
+  DRAFT
+  APPROVED
+  PAID
+  ON_HOLD
+}
+
+enum ExpenseCategory {
+  AI_API
+  SMS
+  EMAIL
+  CLOUD
+  PAYMENT_GATEWAY_FEES
+  MARKETING
+  SALARIES
+  OFFICE
+  OTHER
+}
+
+model Payment {
+  id                      String         @id @default(uuid(7)) @db.Uuid
+  /// Human & provider reference (also sent to the provider as order/txn ref).
+  ref                     String
+  payerUserId             String         @db.Uuid
+  purpose                 PaymentPurpose
+  /// Id of the entity being paid (OrderGroup, Booking, Milestone, AiPurchase, Subscription, SponsoredListing).
+  referenceId             String         @db.Uuid
+  /// Whole PKR, computed by the server (purpose handler) - never by the client.
+  amount                  Int
+  currency                String         @default("PKR")
+  method                  PaymentMethod
+  /// Adapter key, e.g. "jazzcash".
+  provider                String
+  status                  PaymentStatus  @default(PENDING)
+  providerTxnId           String?
+  providerResponseCode    String?
+  providerResponseMessage String?
+  nextAction              Json?
+  expiresAt               DateTime?      @db.Timestamptz(3)
+  paidAt                  DateTime?      @db.Timestamptz(3)
+  failedAt                DateTime?      @db.Timestamptz(3)
+  failureCode             String?
+  failureMessage          String?
+  gatewayFee              Int?
+  refundedAmount          Int            @default(0)
+  idempotencyKey          String?
+  /// True when created through the development payment simulator (impossible in production).
+  isSimulated             Boolean        @default(false)
+  metadata                Json?
+  /// Reference in the provider's own format when it differs from `ref` (e.g. JazzCash pp_TxnRefNo has no hyphens).
+  providerRef             String?
+  /// Set when finance must look at this payment (late success, duplicate payment, amount/currency mismatch,
+  /// cash/OTC report, purpose handler failure). Money is never silently dropped.
+  reviewRequired          Boolean        @default(false)
+  /// LATE_SUCCESS_APPLIED | LATE_SUCCESS_UNAPPLIED | DUPLICATE_PAYMENT | AMOUNT_MISMATCH | CURRENCY_MISMATCH |
+  /// REFERENCE_MISMATCH | INSTRUMENT_MISMATCH | CASH_METHOD_REJECTED | UNEXPECTED_INSTRUMENT | HANDLER_FAILED |
+  /// EXTERNAL_REVERSAL
+  reviewReason            String?
+  reviewedAt              DateTime?      @db.Timestamptz(3)
+  /// Admin who resolved the review (no relation on purpose: keeps the IDENTITY section untouched).
+  reviewedByUserId        String?        @db.Uuid
+  reviewNote              String?
+  /// Provider status-inquiry bookkeeping (throttling + polling schedule).
+  lastInquiryAt           DateTime?      @db.Timestamptz(3)
+  nextInquiryAt           DateTime?      @db.Timestamptz(3)
+  inquiryCount            Int            @default(0)
+  createdAt               DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime       @updatedAt @db.Timestamptz(3)
+
+  payer User @relation(fields: [payerUserId], references: [id], onDelete: Restrict)
+
+  events              PaymentEvent[]
+  refunds             Refund[]
+  ledgerTransactions  LedgerTransaction[]
+  commissionRecords   CommissionRecord[]
+  invoice             Invoice?
+  complaints          Complaint[]
+  subscriptions       Subscription[]
+  sponsoredListings   SponsoredListing[]
+  discountRedemptions DiscountRedemption[]
+  aiCreditTxns        AiCreditTxn[]
+  aiPurchase          AiPurchase?
+
+  @@unique([provider, ref])
+  @@index([ref])
+  @@index([payerUserId, createdAt])
+  @@index([purpose, referenceId])
+  @@index([status, expiresAt])
+  @@index([providerTxnId])
+  @@index([createdAt])
+  @@index([provider, providerRef])
+  @@index([status, nextInquiryAt])
+  @@index([reviewRequired, createdAt])
+}
+
+model PaymentEvent {
+  id              String           @id @default(uuid(7)) @db.Uuid
+  paymentId       String?          @db.Uuid
+  provider        String
+  kind            PaymentEventKind
+  /// Sanitized - never secrets, hashes or card data.
+  payload         Json
+  signatureValid  Boolean?
+  processed       Boolean          @default(false)
+  processingError String?
+  /// Provider event identity used to ignore duplicate deliveries.
+  dedupeKey       String?          @unique
+  ip              String?
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
+
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([paymentId, createdAt])
+  @@index([provider, kind])
+  @@index([createdAt])
+}
+
+model Refund {
+  id                String       @id @default(uuid(7)) @db.Uuid
+  /// PW-RFD-XXXXXX
+  ref               String       @unique
+  paymentId         String       @db.Uuid
+  amount            Int
+  reason            String
+  status            RefundStatus @default(REQUESTED)
+  requestedByUserId String       @db.Uuid
+  approvedByUserId  String?      @db.Uuid
+  providerRefundId  String?
+  /// Bank-side manual refund recorded by finance staff.
+  isManual          Boolean      @default(false)
+  manualReference   String?
+  processedAt       DateTime?    @db.Timestamptz(3)
+  failureMessage    String?
+  complaintId       String?      @db.Uuid
+  createdAt         DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime     @updatedAt @db.Timestamptz(3)
+
+  payment     Payment    @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  requestedBy User       @relation("RefundRequestedBy", fields: [requestedByUserId], references: [id], onDelete: Restrict)
+  approvedBy  User?      @relation("RefundApprovedBy", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+  complaint   Complaint? @relation("RefundComplaint", fields: [complaintId], references: [id], onDelete: SetNull)
+
+  ledgerTransactions    LedgerTransaction[]
+  resolvedComplaints    Complaint[]            @relation("ComplaintResolutionRefund")
+  settlementAdjustments SettlementAdjustment[]
+
+  @@index([paymentId])
+  @@index([status, createdAt])
+  @@index([complaintId])
+  @@index([requestedByUserId])
+  @@index([approvedByUserId])
+}
+
+/// Double-entry ledger header. Every transaction balances (sum of debits = sum of credits),
+/// enforced by src/modules/finance/ledger.ts postLedgerTransaction().
+model LedgerTransaction {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  type         LedgerTxnType
+  paymentId    String?       @db.Uuid
+  refundId     String?       @db.Uuid
+  settlementId String?       @db.Uuid
+  description  String
+  occurredAt   DateTime      @default(now()) @db.Timestamptz(3)
+  createdAt    DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime      @updatedAt @db.Timestamptz(3)
+
+  payment    Payment?    @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  refund     Refund?     @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  settlement Settlement? @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+
+  entries LedgerEntry[]
+
+  @@index([type, occurredAt])
+  @@index([paymentId])
+  @@index([refundId])
+  @@index([settlementId])
+  @@index([occurredAt])
+}
+
+model LedgerEntry {
+  id            String        @id @default(uuid(7)) @db.Uuid
+  transactionId String        @db.Uuid
+  account       LedgerAccount
+  /// Professional / supplier user for payable accounts.
+  partyUserId   String?       @db.Uuid
+  debit         Int           @default(0)
+  credit        Int           @default(0)
+  createdAt     DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime      @updatedAt @db.Timestamptz(3)
+
+  transaction LedgerTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  partyUser   User?             @relation(fields: [partyUserId], references: [id], onDelete: Restrict)
+
+  @@index([transactionId])
+  @@index([account, partyUserId])
+  @@index([partyUserId])
+}
+
+/// Resolution: most specific active rule wins - PRODUCT > SUPPLIER/PROFESSIONAL > SUBCATEGORY >
+/// CATEGORY > PROJECT_SOURCE > PROMOTION (time window) > DEFAULT. See src/modules/finance/commission.ts.
+model CommissionRule {
+  id             String          @id @default(uuid(7)) @db.Uuid
+  name           String
+  scope          CommissionScope
+  /// Optional kind filter (null = services and products). DEFAULT_* scopes imply their kind.
+  appliesTo      CommissionKind?
+  categoryId     String?         @db.Uuid
+  subcategoryId  String?         @db.Uuid
+  professionalId String?         @db.Uuid
+  supplierId     String?         @db.Uuid
+  productId      String?         @db.Uuid
+  projectSource  ProjectSource?
+  /// Basis points (1000 = 10%).
+  rateBps        Int
+  startsAt       DateTime?       @db.Timestamptz(3)
+  endsAt         DateTime?       @db.Timestamptz(3)
+  /// Higher wins between rules of the same scope.
+  priority       Int             @default(0)
+  active         Boolean         @default(true)
+  notes          String?
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime        @updatedAt @db.Timestamptz(3)
+
+  category     Category?            @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  subcategory  Subcategory?         @relation(fields: [subcategoryId], references: [id], onDelete: Restrict)
+  professional ProfessionalProfile? @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+  supplier     SupplierProfile?     @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  product      Product?             @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([scope, active])
+  @@index([categoryId])
+  @@index([subcategoryId])
+  @@index([professionalId])
+  @@index([supplierId])
+  @@index([productId])
+}
+
+/// PENDING when the payment is captured; EARNED when the booking is completed / order delivered;
+/// REVERSED on refund.
+model CommissionRecord {
+  id               String           @id @default(uuid(7)) @db.Uuid
+  kind             CommissionKind
+  bookingId        String?          @db.Uuid
+  milestoneId      String?          @db.Uuid
+  orderId          String?          @db.Uuid
+  paymentId        String           @db.Uuid
+  /// The professional's / supplier's user id.
+  partyUserId      String           @db.Uuid
+  grossAmount      Int
+  rateBps          Int
+  commissionAmount Int
+  netAmount        Int
+  status           CommissionStatus @default(PENDING)
+  settlementId     String?          @db.Uuid
+  earnedAt         DateTime?        @db.Timestamptz(3)
+  reversedAt       DateTime?        @db.Timestamptz(3)
+  createdAt        DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime         @updatedAt @db.Timestamptz(3)
+
+  booking    Booking?    @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  milestone  Milestone?  @relation(fields: [milestoneId], references: [id], onDelete: Restrict)
+  order      Order?      @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  payment    Payment     @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  partyUser  User        @relation(fields: [partyUserId], references: [id], onDelete: Restrict)
+  settlement Settlement? @relation(fields: [settlementId], references: [id], onDelete: SetNull)
+
+  settlementAdjustments SettlementAdjustment[]
+
+  @@index([paymentId])
+  @@index([partyUserId, status])
+  @@index([bookingId])
+  @@index([milestoneId])
+  @@index([orderId])
+  @@index([settlementId])
+  @@index([status, createdAt])
+}
+
+/// Payouts are recorded by finance staff after an external bank transfer (no escrow / automatic
+/// disbursement is claimed anywhere).
+model Settlement {
+  id                String           @id @default(uuid(7)) @db.Uuid
+  /// PW-STL-XXXXXX
+  ref               String           @unique
+  partyUserId       String           @db.Uuid
+  partyType         PartyType
+  periodStart       DateTime         @db.Timestamptz(3)
+  periodEnd         DateTime         @db.Timestamptz(3)
+  grossAmount       Int
+  commissionAmount  Int
+  refundAdjustments Int              @default(0)
+  netPayable        Int
+  status            SettlementStatus @default(DRAFT)
+  payoutReference   String?
+  paidAt            DateTime?        @db.Timestamptz(3)
+  notes             String?
+  createdByUserId   String           @db.Uuid
+  approvedByUserId  String?          @db.Uuid
+  approvedAt        DateTime?        @db.Timestamptz(3)
+  createdAt         DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime         @updatedAt @db.Timestamptz(3)
+
+  partyUser  User  @relation("SettlementParty", fields: [partyUserId], references: [id], onDelete: Restrict)
+  createdBy  User  @relation("SettlementCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  approvedBy User? @relation("SettlementApprovedBy", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+
+  commissionRecords  CommissionRecord[]
+  ledgerTransactions LedgerTransaction[]
+  adjustments        SettlementAdjustment[]
+
+  @@index([partyUserId, status])
+  @@index([status])
+  @@index([periodStart, periodEnd])
+  @@index([createdByUserId])
+  @@index([approvedByUserId])
+}
+
+/// Net amount clawed back from a professional/supplier because a payment was refunded AFTER its commission
+/// record had already been included in an approved/paid settlement. Deducted from the party's next settlement
+/// (Settlement.refundAdjustments). Rows are never deleted.
+model SettlementAdjustment {
+  id                 String    @id @default(uuid(7)) @db.Uuid
+  partyUserId        String    @db.Uuid
+  partyType          PartyType
+  commissionRecordId String    @db.Uuid
+  refundId           String    @db.Uuid
+  /// Whole PKR, positive: what the party owes back.
+  amount             Int
+  /// The settlement that deducted it (null = still pending).
+  settlementId       String?   @db.Uuid
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime  @updatedAt @db.Timestamptz(3)
+
+  commissionRecord CommissionRecord @relation(fields: [commissionRecordId], references: [id], onDelete: Restrict)
+  refund           Refund           @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  settlement       Settlement?      @relation(fields: [settlementId], references: [id], onDelete: Restrict)
+
+  @@index([partyUserId, partyType, settlementId])
+  @@index([commissionRecordId])
+  @@index([refundId])
+  @@index([settlementId])
+}
+
+model Invoice {
+  id          String         @id @default(uuid(7)) @db.Uuid
+  /// PW-INV-2026-000123 (sequential per year: src/lib/refs.ts nextInvoiceNumber()).
+  number      String         @unique
+  userId      String         @db.Uuid
+  paymentId   String         @unique @db.Uuid
+  purpose     PaymentPurpose
+  referenceId String         @db.Uuid
+  lineItems   Json
+  subtotal    Int
+  discount    Int            @default(0)
+  total       Int
+  issuedAt    DateTime       @default(now()) @db.Timestamptz(3)
+  createdAt   DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime       @updatedAt @db.Timestamptz(3)
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([userId, issuedAt])
+  @@index([issuedAt])
+}
+
+model Expense {
+  id               String          @id @default(uuid(7)) @db.Uuid
+  category         ExpenseCategory
+  amount           Int
+  incurredOn       DateTime        @db.Date
+  description      String
+  vendor           String?
+  /// Source reference (e.g. provider settlement ref) used to avoid double-recording.
+  reference        String?
+  recordedByUserId String?         @db.Uuid
+  isAutomatic      Boolean         @default(false)
+  createdAt        DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime        @updatedAt @db.Timestamptz(3)
+
+  recordedBy User? @relation(fields: [recordedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([category, incurredOn])
+  @@index([incurredOn])
+  @@index([reference])
+  @@index([recordedByUserId])
+}
+
+// =====================================================================================================
+// === MONETIZATION ===  (owner: PAYMENTS - subscriptions & promotions; banners: ADMIN/CATALOG)
+// =====================================================================================================
+
+enum PlanAudience {
+  PROFESSIONAL
+  SUPPLIER
+}
+
+enum SubscriptionStatus {
+  PENDING_PAYMENT
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  EXPIRED
+}
+
+enum SponsoredTarget {
+  PRODUCT
+  SUPPLIER
+  PROFESSIONAL
+}
+
+enum Placement {
+  HOME_FEATURED
+  CATEGORY_TOP
+  SEARCH_TOP
+}
+
+enum SponsoredStatus {
+  PENDING_PAYMENT
+  ACTIVE
+  EXPIRED
+  CANCELLED
+  REJECTED
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED
+}
+
+enum DiscountAppliesTo {
+  ORDERS
+  BOOKINGS
+  AI_PACKAGES
+  SUBSCRIPTIONS
+}
+
+enum BannerAudience {
+  ALL
+  CUSTOMER
+  PROFESSIONAL
+  SUPPLIER
+}
+
+model SubscriptionPlan {
+  id           String       @id @default(uuid(7)) @db.Uuid
+  audience     PlanAudience
+  code         String       @unique
+  name         String
+  description  String?
+  /// PKR per month. 0 = free (Basic tier - registration stays free).
+  priceMonthly Int
+  features     String[]     @default([])
+  /// e.g. { "maxPortfolioItems": 50, "matchingBoost": 1, "analytics": true }
+  benefits     Json         @default("{}")
+  active       Boolean      @default(true)
+  sortOrder    Int          @default(0)
+  createdAt    DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime     @updatedAt @db.Timestamptz(3)
+
+  subscriptions Subscription[]
+
+  @@index([audience, active, sortOrder])
+}
+
+/// Renewal = a new payment (no stored cards).
+model Subscription {
+  id                    String             @id @default(uuid(7)) @db.Uuid
+  userId                String             @db.Uuid
+  planId                String             @db.Uuid
+  status                SubscriptionStatus @default(PENDING_PAYMENT)
+  currentPeriodStart    DateTime?          @db.Timestamptz(3)
+  currentPeriodEnd      DateTime?          @db.Timestamptz(3)
+  cancelAtPeriodEnd     Boolean            @default(false)
+  cancelledAt           DateTime?          @db.Timestamptz(3)
+  /// When the "renews in 3 days" reminder was sent for the current period (one per period).
+  renewalReminderSentAt DateTime?          @db.Timestamptz(3)
+  /// When the subscription ended (EXPIRED / CANCELLED at period end).
+  endedAt               DateTime?          @db.Timestamptz(3)
+  lastPaymentId         String?            @db.Uuid
+  createdAt             DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime           @updatedAt @db.Timestamptz(3)
+
+  user        User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan        SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  lastPayment Payment?         @relation(fields: [lastPaymentId], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@index([planId])
+  @@index([status, currentPeriodEnd])
+  @@index([lastPaymentId])
+}
+
+/// Always shown with a "Sponsored" label.
+model SponsoredListing {
+  id              String          @id @default(uuid(7)) @db.Uuid
+  ownerUserId     String          @db.Uuid
+  targetType      SponsoredTarget
+  productId       String?         @db.Uuid
+  supplierId      String?         @db.Uuid
+  professionalId  String?         @db.Uuid
+  placement       Placement
+  categoryId      String?         @db.Uuid
+  startsAt        DateTime        @db.Timestamptz(3)
+  endsAt          DateTime        @db.Timestamptz(3)
+  price           Int
+  /// Days purchased (startsAt/endsAt are set when the payment succeeds).
+  durationDays    Int?
+  /// Price per day at purchase time (whole PKR, from setting ads.pricePerDay.<PLACEMENT>).
+  pricePerDay     Int?
+  activatedAt     DateTime?       @db.Timestamptz(3)
+  status          SponsoredStatus @default(PENDING_PAYMENT)
+  paymentId       String?         @db.Uuid
+  rejectionReason String?
+  createdAt       DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(3)
+
+  owner        User                 @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+  product      Product?             @relation(fields: [productId], references: [id], onDelete: Restrict)
+  supplier     SupplierProfile?     @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  professional ProfessionalProfile? @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+  category     Category?            @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  payment      Payment?             @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@index([status, placement, startsAt, endsAt])
+  @@index([ownerUserId])
+  @@index([productId])
+  @@index([supplierId])
+  @@index([professionalId])
+  @@index([categoryId])
+  @@index([paymentId])
+}
+
+model DiscountCode {
+  id             String            @id @default(uuid(7)) @db.Uuid
+  /// Stored uppercase.
+  code           String            @unique
+  description    String?
+  type           DiscountType
+  /// PERCENT: basis points (1000 = 10%). FIXED: whole PKR.
+  value          Int
+  maxDiscount    Int?
+  minOrderAmount Int?
+  appliesTo      DiscountAppliesTo
+  startsAt       DateTime?         @db.Timestamptz(3)
+  endsAt         DateTime?         @db.Timestamptz(3)
+  usageLimit     Int?
+  perUserLimit   Int?
+  usedCount      Int               @default(0)
+  active         Boolean           @default(true)
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
+
+  redemptions DiscountRedemption[]
+  orderGroups OrderGroup[]
+
+  @@index([active, appliesTo])
+}
+
+model DiscountRedemption {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  codeId       String   @db.Uuid
+  userId       String   @db.Uuid
+  paymentId    String?  @db.Uuid
+  orderGroupId String?  @db.Uuid
+  amount       Int
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  code       DiscountCode @relation(fields: [codeId], references: [id], onDelete: Restrict)
+  user       User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  payment    Payment?     @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  orderGroup OrderGroup?  @relation(fields: [orderGroupId], references: [id], onDelete: Restrict)
+
+  @@index([codeId, userId])
+  @@index([userId])
+  @@index([paymentId])
+  @@index([orderGroupId])
+}
+
+model HomeBanner {
+  id           String         @id @default(uuid(7)) @db.Uuid
+  title        String
+  subtitle     String?
+  imageMediaId String?        @db.Uuid
+  /// Frontend photo key (src/constants/photos.ts) when no uploaded image is used.
+  imageKey     String?
+  ctaLabel     String?
+  /// App route, e.g. "/design/new".
+  ctaRoute     String?
+  audience     BannerAudience @default(ALL)
+  /// null = all cities.
+  cityId       String?        @db.Uuid
+  sortOrder    Int            @default(0)
+  active       Boolean        @default(true)
+  startsAt     DateTime?      @db.Timestamptz(3)
+  endsAt       DateTime?      @db.Timestamptz(3)
+  /// Paid placement - always shown with a "Sponsored" label.
+  isSponsored  Boolean        @default(false)
+  createdAt    DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime       @updatedAt @db.Timestamptz(3)
+
+  imageMedia MediaAsset? @relation(fields: [imageMediaId], references: [id], onDelete: Restrict)
+  city       City?       @relation(fields: [cityId], references: [id], onDelete: Restrict)
+
+  @@index([active, sortOrder])
+  @@index([imageMediaId])
+  @@index([cityId])
+}
+
+// =====================================================================================================
+// === AI ===  (owner: AI) - OpenAI-powered garden designer
+// =====================================================================================================
+
+enum AiCreditKind {
+  GRANT_INTRO
+  PURCHASE
+  CONSUME
+  REFUND
+  ADMIN_ADJUST
+  PROMO
+  EXPIRE
+}
+
+enum AiPurchaseStatus {
+  PENDING_PAYMENT
+  COMPLETED
+  FAILED
+}
+
+enum AiSessionStatus {
+  DRAFT
+  ANALYZING
+  READY
+  FAILED
+}
+
+enum AiGenKind {
+  INITIAL
+  VARIATION
+  EDIT
+}
+
+enum AiGenStatus {
+  QUEUED
+  PROCESSING
+  SUCCEEDED
+  FAILED
+}
+
+enum AiOperation {
+  VISION_ANALYSIS
+  IMAGE_GENERATION
+  IMAGE_EDIT
+  RECOMMENDATION
+  MODERATION
+}
+
+enum AiRequestStatus {
+  SUCCEEDED
+  FAILED
+}
+
+model AiPackage {
+  id                     String   @id @default(uuid(7)) @db.Uuid
+  code                   String   @unique
+  name                   String
+  description            String?
+  /// PKR. 0 = free intro.
+  price                  Int
+  generationCredits      Int      @default(0)
+  editCredits            Int      @default(0)
+  includesMaterialReport Boolean  @default(false)
+  validityDays           Int?
+  /// e.g. 1 = once per user (INTRO).
+  perUserLimit           Int?
+  active                 Boolean  @default(true)
+  sortOrder              Int      @default(0)
+  createdAt              DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime @updatedAt @db.Timestamptz(3)
+
+  purchases  AiPurchase[]
+  creditTxns AiCreditTxn[]
+}
+
+model AiCreditWallet {
+  id                String   @id @default(uuid(7)) @db.Uuid
+  userId            String   @unique @db.Uuid
+  generationCredits Int      @default(0)
+  editCredits       Int      @default(0)
+  reportCredits     Int      @default(0)
+  createdAt         DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+}
+
+model AiCreditTxn {
+  id              String       @id @default(uuid(7)) @db.Uuid
+  userId          String       @db.Uuid
+  kind            AiCreditKind
+  generationDelta Int          @default(0)
+  editDelta       Int          @default(0)
+  reportDelta     Int          @default(0)
+  aiPackageId     String?      @db.Uuid
+  paymentId       String?      @db.Uuid
+  aiGenerationId  String?      @db.Uuid
+  note            String?
+  createdAt       DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime     @updatedAt @db.Timestamptz(3)
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  aiPackage    AiPackage?    @relation(fields: [aiPackageId], references: [id], onDelete: Restrict)
+  payment      Payment?      @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  aiGeneration AiGeneration? @relation(fields: [aiGenerationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([aiPackageId])
+  @@index([paymentId])
+  @@index([aiGenerationId])
+}
+
+model AiPurchase {
+  id          String           @id @default(uuid(7)) @db.Uuid
+  userId      String           @db.Uuid
+  aiPackageId String           @db.Uuid
+  /// The successful payment for this purchase.
+  paymentId   String?          @unique @db.Uuid
+  status      AiPurchaseStatus @default(PENDING_PAYMENT)
+  price       Int
+  completedAt DateTime?        @db.Timestamptz(3)
+  createdAt   DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime         @updatedAt @db.Timestamptz(3)
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  aiPackage AiPackage @relation(fields: [aiPackageId], references: [id], onDelete: Restrict)
+  payment   Payment?  @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([userId, status])
+  @@index([aiPackageId])
+}
+
+model AiDesignSession {
+  id              String          @id @default(uuid(7)) @db.Uuid
+  /// PW-AID-XXXXXX
+  ref             String          @unique
+  userId          String          @db.Uuid
+  originalMediaId String          @db.Uuid
+  /// When the user consented to processing of their photo (required).
+  consentAt       DateTime        @db.Timestamptz(3)
+  cityId          String?         @db.Uuid
+  /// Dimensions, area, budget, style, plants, grass, paving, tiles, lighting, water features, maintenance.
+  details         Json
+  /// Structured vision-analysis output.
+  analysis        Json?
+  status          AiSessionStatus @default(DRAFT)
+  error           String?
+  /// Set when converted into a project.
+  projectId       String?         @db.Uuid
+  /// AI: analysed by the development simulator (never possible in production).
+  isSimulated     Boolean         @default(false)
+  /// AI: version of the consent text the user accepted (src/modules/ai/consent.ts).
+  consentVersion  String?
+  /// AI: machine-readable failure reason (e.g. PHOTO_NOT_USABLE); `error` holds the user-safe message.
+  errorCode       String?
+  /// AI: worker heartbeat while the photo analysis runs (null while queued / not running).
+  heartbeatAt     DateTime?       @db.Timestamptz(3)
+  createdAt       DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(3)
+
+  user          User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  originalMedia MediaAsset @relation(fields: [originalMediaId], references: [id], onDelete: Restrict)
+  city          City?      @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  project       Project?   @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  generations AiGeneration[]
+  aiRequests  AiRequest[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@index([originalMediaId])
+  @@index([cityId])
+  @@index([projectId])
+}
+
+/// An AI visual concept - never a construction drawing.
+model AiGeneration {
+  id                 String      @id @default(uuid(7)) @db.Uuid
+  sessionId          String      @db.Uuid
+  parentGenerationId String?     @db.Uuid
+  kind               AiGenKind
+  style              String?
+  instruction        String?
+  /// Final prompt text sent to the model.
+  prompt             String
+  model              String
+  status             AiGenStatus @default(QUEUED)
+  resultMediaId      String?     @db.Uuid
+  description        String?
+  /// Tasks, plants, materials (catalog product ids validated server-side).
+  recommendations    Json?
+  /// Indicative estimate (labelled as such).
+  estimate           Json?
+  error              String?
+  isSaved            Boolean     @default(false)
+  isSimulated        Boolean     @default(false)
+  startedAt          DateTime?   @db.Timestamptz(3)
+  completedAt        DateTime?   @db.Timestamptz(3)
+  /// AI: machine-readable failure reason (e.g. CONTENT_BLOCKED); `error` holds the user-safe message.
+  errorCode          String?
+  /// AI: worker heartbeat while PROCESSING (stale heartbeats are failed and refunded).
+  heartbeatAt        DateTime?   @db.Timestamptz(3)
+  /// AI: when the user saved the design (GET /api/v1/ai/designs order).
+  savedAt            DateTime?   @db.Timestamptz(3)
+  createdAt          DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime    @updatedAt @db.Timestamptz(3)
+
+  session          AiDesignSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  parentGeneration AiGeneration?   @relation("GenerationParent", fields: [parentGenerationId], references: [id], onDelete: SetNull)
+  resultMedia      MediaAsset?     @relation(fields: [resultMediaId], references: [id], onDelete: Restrict)
+
+  children   AiGeneration[] @relation("GenerationParent")
+  projects   Project[]
+  creditTxns AiCreditTxn[]
+  aiRequests AiRequest[]
+
+  @@index([sessionId, createdAt])
+  @@index([status])
+  @@index([parentGenerationId])
+  @@index([resultMediaId])
+}
+
+/// One row per OpenAI API call (cost accounting). Survives session deletion.
+model AiRequest {
+  id                String          @id @default(uuid(7)) @db.Uuid
+  userId            String          @db.Uuid
+  sessionId         String?         @db.Uuid
+  generationId      String?         @db.Uuid
+  operation         AiOperation
+  model             String
+  endpoint          String
+  status            AiRequestStatus
+  inputTokens       Int?
+  outputTokens      Int?
+  imageCount        Int?
+  /// Micro-dollars (1 USD = 1,000,000).
+  costUsdMicros     Int             @default(0)
+  costPkr           Int             @default(0)
+  latencyMs         Int?
+  providerRequestId String?
+  errorCode         String?
+  errorMessage      String?
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
+
+  user       User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  session    AiDesignSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  generation AiGeneration?    @relation(fields: [generationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([operation, createdAt])
+  @@index([createdAt])
+  @@index([sessionId])
+  @@index([generationId])
+}
+
+// =====================================================================================================
+// === ENGAGEMENT & OPS ===  (owners: ENGAGEMENT - notifications, push, estimator; ADMIN - settings)
+// =====================================================================================================
+
+enum PushStatus {
+  NOT_SENT
+  SENT
+  FAILED
+  SKIPPED
+}
+
+enum NotificationCategory {
+  ACCOUNT
+  PROJECTS
+  ORDERS
+  PAYMENTS
+  PROMOTIONS
+  AI
+}
+
+enum RateSource {
+  ADMIN
+  DEMO
+}
+
+/// ENGAGEMENT: state of an Expo push ticket (PENDING until its receipt is checked ~15 min after sending).
+enum PushTicketStatus {
+  PENDING
+  OK
+  ERROR
+  EXPIRED
+}
+
+model Notification {
+  id         String               @id @default(uuid(7)) @db.Uuid
+  userId     String               @db.Uuid
+  /// String enum in code, e.g. "QUOTATION_RECEIVED".
+  type       String
+  category   NotificationCategory @default(ACCOUNT)
+  title      String
+  body       String
+  /// Deep-link data, e.g. { "route": "/order/<id>" }.
+  data       Json?
+  readAt     DateTime?            @db.Timestamptz(3)
+  pushStatus PushStatus           @default(NOT_SENT)
+  pushError  String?
+  createdAt  DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime             @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// ENGAGEMENT: Expo push tickets of this notification (one per device).
+  pushTickets PushTicket[]
+
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+  /// ENGAGEMENT: push sweeper (notifications whose push delivery was interrupted).
+  @@index([pushStatus, createdAt])
+}
+
+model NotificationPreference {
+  id        String               @id @default(uuid(7)) @db.Uuid
+  userId    String               @db.Uuid
+  category  NotificationCategory
+  push      Boolean              @default(true)
+  email     Boolean              @default(true)
+  sms       Boolean              @default(false)
+  inApp     Boolean              @default(true)
+  createdAt DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime             @updatedAt @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, category])
+}
+
+model PushToken {
+  id                String    @id @default(uuid(7)) @db.Uuid
+  userId            String    @db.Uuid
+  /// Expo push token, e.g. ExponentPushToken[xxxx].
+  token             String    @unique
+  /// ios | android | web
+  platform          String
+  deviceId          String?
+  active            Boolean   @default(true)
+  lastSeenAt        DateTime  @default(now()) @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
+  /// ENGAGEMENT: Session.familyId of the signed-in device that registered the token; the token stops
+  /// receiving pushes when that device signs out (no FK: sessions are rotated and purged).
+  sessionFamilyId   String?   @db.Uuid
+  /// ENGAGEMENT: when / why the token was deactivated (SIGNED_OUT, DEVICE_NOT_REGISTERED, REPLACED, ...).
+  deactivatedAt     DateTime? @db.Timestamptz(3)
+  deactivatedReason String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// ENGAGEMENT: push tickets awaiting receipts.
+  tickets PushTicket[]
+
+  @@index([userId, active])
+  @@index([sessionFamilyId])
+  @@index([deviceId])
+}
+
+/// ENGAGEMENT: an Expo push ticket ("ok" at send time) whose receipt is checked by the
+/// notifications.pushReceipts job 15 min - 24 h after sending (docs/integrations/messaging.md §4.4).
+model PushTicket {
+  id             String           @id @default(uuid(7)) @db.Uuid
+  /// Expo receipt id returned in the "ok" ticket.
+  receiptId      String           @unique
+  notificationId String?          @db.Uuid
+  pushTokenId    String           @db.Uuid
+  status         PushTicketStatus @default(PENDING)
+  /// Expo error code from the receipt, e.g. "DeviceNotRegistered", "MessageTooBig".
+  error          String?
+  checkedAt      DateTime?        @db.Timestamptz(3)
+  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime         @updatedAt @db.Timestamptz(3)
+
+  notification Notification? @relation(fields: [notificationId], references: [id], onDelete: SetNull)
+  pushToken    PushToken     @relation(fields: [pushTokenId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([notificationId])
+  @@index([pushTokenId])
+}
+
+/// ENGAGEMENT: abandoned-cart reminder state of a cart (notifications.cartReminders job).
+/// A cart gets at most one reminder per state: the job looks at a cart again only after it changed
+/// (Cart.updatedAt or a checkout later than `evaluatedAt`), never reminds twice about the same contents
+/// (`fingerprint`) and never sends more than one reminder a day (`sentAt`).
+model CartReminder {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  cartId         String    @unique @db.Uuid
+  /// sha256 of the sorted "productId:quantity" lines of the last reminder (null = none sent yet).
+  fingerprint    String?
+  /// Purchasable lines mentioned in the last reminder.
+  itemCount      Int       @default(0)
+  /// When the last reminder was sent (null = never).
+  sentAt         DateTime? @db.Timestamptz(3)
+  /// When the job last looked at this cart (sent or skipped).
+  evaluatedAt    DateTime  @default(now()) @db.Timestamptz(3)
+  /// In-app notification id of the last reminder (null when the user turned in-app off for the category).
+  notificationId String?   @db.Uuid
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  cart Cart @relation(fields: [cartId], references: [id], onDelete: Cascade)
+
+  @@index([sentAt])
+}
+
+/// Admin-maintained indicative labour / installation / transport rates used by the estimator.
+model RateCard {
+  id         String     @id @default(uuid(7)) @db.Uuid
+  /// Stable lookup key, e.g. "paver_installation" (see README "Rate card keys").
+  key        String
+  label      String
+  categoryId String?    @db.Uuid
+  serviceId  String?    @db.Uuid
+  /// null = all active cities.
+  cityId     String?    @db.Uuid
+  unitId     String     @db.Uuid
+  /// PKR per unit (indicative).
+  rate       Int
+  minCharge  Int?
+  notes      String?
+  source     RateSource @default(ADMIN)
+  active     Boolean    @default(true)
+  createdAt  DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime   @updatedAt @db.Timestamptz(3)
+
+  category Category? @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  service  Service?  @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  city     City?     @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  unit     Unit      @relation(fields: [unitId], references: [id], onDelete: Restrict)
+
+  @@index([key, active])
+  @@index([categoryId])
+  @@index([serviceId])
+  @@index([cityId])
+  @@index([unitId])
+}
+
+model SavedEstimate {
+  id         String   @id @default(uuid(7)) @db.Uuid
+  userId     String   @db.Uuid
+  /// Calculator key, e.g. "pavers".
+  calculator String
+  name       String?
+  inputs     Json
+  result     Json
+  projectId  String?  @db.Uuid
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([projectId])
+}
+
+/// Owner-editable settings (src/lib/settings.ts getSetting/setSetting, cached 30 s).
+model AppSetting {
+  id              String   @id @default(uuid(7)) @db.Uuid
+  key             String   @unique
+  value           Json
+  description     String?
+  updatedByUserId String?  @db.Uuid
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+
+  updatedBy User? @relation(fields: [updatedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([updatedByUserId])
+}
+
+/// ADMIN: internal staff note on any record (project, booking, order, user, payment, ...). Never shown to
+/// customers, professionals or suppliers. Plain ids (no relations) so other sections stay untouched.
+model AdminNote {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  /// Model name, e.g. "Project", "Booking", "Order", "User".
+  entityType   String
+  entityId     String   @db.Uuid
+  authorUserId String   @db.Uuid
+  body         String
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([entityType, entityId, createdAt])
+  @@index([authorUserId])
+}
+
+/// Gap-free counters (e.g. invoice numbers per year) incremented under a row lock inside a
+/// transaction (src/lib/refs.ts nextSequenceValue()).
+model SequenceCounter {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  /// e.g. "invoice:2026"
+  key       String   @unique
+  value     Int      @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+}
+
+// =====================================================================================================
+// === SINGLE-VENDOR TEAM ===  (Phase 0; owner: WS2 - projects/admin)
+// =====================================================================================================
+
+/// Poday Wala crew member (may or may not have a staff login).
+model TeamMember {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  /// Staff login (ADMIN role) when they use the app. No FK (like Project.assignedStaffUserId).
+  userId      String?  @unique @db.Uuid
+  name        String
+  /// E.164
+  phone       String?
+  /// "Gardener", "Mason", "Crew lead"
+  roleTitle   String?
+  categoryIds String[] @default([]) @db.Uuid
+  cityId      String?  @db.Uuid
+  active      Boolean  @default(true)
+  isDemo      Boolean  @default(false)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  assignments JobAssignment[]
+
+  @@index([active])
+}
+
+/// A team member assigned to a booking (one lead per booking by convention; enforced in code).
+model JobAssignment {
+  id               String   @id @default(uuid(7)) @db.Uuid
+  bookingId        String   @db.Uuid
+  teamMemberId     String   @db.Uuid
+  isLead           Boolean  @default(false)
+  assignedByUserId String?  @db.Uuid
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+
+  booking    Booking    @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  teamMember TeamMember @relation(fields: [teamMemberId], references: [id], onDelete: Restrict)
+
+  @@unique([bookingId, teamMemberId])
+  @@index([teamMemberId])
+}

@@ -1,0 +1,24 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Generated Prisma client (run `npm run db:generate`)
+src/generated/
+
+# Local media uploads & test artefacts
+storage/
+
+# Environment (keep .env.example committed)
+.env
+.env.*
+!.env.example
+
+# Locks used by scripts/locked.mjs
+.locks/
+
+# Tooling
+coverage/
+*.log
+.DS_Store
+.vscode/
+.idea/
